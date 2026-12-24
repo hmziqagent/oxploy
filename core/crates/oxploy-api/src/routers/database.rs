@@ -167,6 +167,15 @@ pub(crate) async fn load<S: EngineStore>(
     S::find(db, id).await?.ok_or_else(|| missing::<S>(id))
 }
 
+pub(crate) async fn load_for<S: EngineStore>(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<DatabaseRecord, ApiError> {
+    super::ownership::database(auth, db, S::ENGINE, id, action).await
+}
+
 /// The routes every engine has. The router that mounts them is at `/`, under the engine's slug.
 pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
     axum::Router::new()
@@ -213,9 +222,29 @@ pub async fn list<S: EngineStore>(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<DatabaseResponse>>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let (rows, total) = S::load_page(&state.db, params.page as u64, params.limit()).await?;
-    let items = rows.iter().map(|row| response(S::ENGINE, S::to_record(row))).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, total as usize)))
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    let (items, total) = if visible.unrestricted() {
+        let (rows, total) = S::load_page(&state.db, params.page as u64, params.limit()).await?;
+        (rows.iter().map(|row| response(S::ENGINE, S::to_record(row))).collect(), total as usize)
+    } else {
+        let all: Vec<DatabaseRecord> = S::load_all(&state.db)
+            .await?
+            .iter()
+            .map(S::to_record)
+            .filter(|row| visible.service(&row.id))
+            .collect();
+        let total = all.len();
+        let offset =
+            (params.page.saturating_sub(1) as usize).saturating_mul(params.limit() as usize);
+        let items = all
+            .into_iter()
+            .skip(offset)
+            .take(params.limit() as usize)
+            .map(|row| response(S::ENGINE, row))
+            .collect();
+        (items, total)
+    };
+    Ok(Json(PaginatedResponse::new(items, &params, total)))
 }
 
 /// The body of `POST /{engine}`. Each engine takes the fields its row has room for, and the
@@ -533,6 +562,7 @@ pub async fn create<S: EngineStore>(
     body.validate()?;
     let engine = S::ENGINE;
     check_create_fields(engine, &body)?;
+    super::ownership::environment(&auth, &state.db, &body.environment_id, Action::Create).await?;
     checked_tls(&state, engine, body.enable_ssl, body.ssl_mode.as_deref())?;
     let (resolved_server_id, resolved_network_id) =
         super::network::resolve_and_validate_target_network(
@@ -542,6 +572,9 @@ pub async fn create<S: EngineStore>(
             body.network_id.as_deref(),
         )
         .await?;
+    if let Some(server_id) = resolved_server_id.as_deref() {
+        super::ownership::server(&auth, &state.db, server_id).await?;
+    }
     let encrypt = |secret: &str| crypto::encrypt_value(state.encryption_key.as_deref(), secret);
     let (node, replica) = match body.sqld_node.as_deref() {
         Some(raw) => {
@@ -665,8 +698,9 @@ pub async fn search<S: EngineStore>(
     Query(params): Query<SearchParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
     let all = S::load_all(&state.db).await?;
-    let records = all.iter().map(S::to_record);
+    let records = all.iter().map(S::to_record).filter(|row| visible.service(&row.id));
     let items: Vec<DatabaseResponse> = records
         .filter(|row| {
             params.q.as_deref().is_none_or(|q| row.name.contains(q) || row.app_name.contains(q))
@@ -694,7 +728,7 @@ pub async fn get_database<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<DatabaseResponse>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(response(S::ENGINE, item)))
 }
 
@@ -721,7 +755,7 @@ pub async fn delete<S: EngineStore>(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, resource_type(S::ENGINE))?;
     // A missing row is a 404, as every delete of a row is.
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Delete).await?;
     crate::routers::remove_engine_container(
         &state.db,
         S::ENGINE,
@@ -844,6 +878,7 @@ pub async fn deploy<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await
 }
 
@@ -902,7 +937,7 @@ pub async fn major_upgrade<S: EngineStore>(
             ),
         ));
     }
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     enqueue_deploy(
         &state,
         S::ENGINE,
@@ -968,7 +1003,7 @@ pub async fn stop<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     stop_database(&ctx, S::ENGINE, &item).await?;
     S::edit(&state.db, &id, |row| row.set_status(ApplicationStatus::Idle))
@@ -996,7 +1031,7 @@ pub async fn start<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     start_database(&ctx, S::ENGINE, &item).await?;
     S::edit(&state.db, &id, |row| row.set_status(ApplicationStatus::Done))
@@ -1084,6 +1119,7 @@ pub async fn save_environment<S: EngineStore>(
     Json(body): Json<SaveEnvironmentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
     checked_extra_env(S::ENGINE, body.env.as_deref())?;
     // Every extra value is sealed before the store writes it (P15.S03); the
     // deploy opens them again (`oxploy_jobs::db_deploy`). With no data key
@@ -1092,7 +1128,15 @@ pub async fn save_environment<S: EngineStore>(
     let env = body
         .env
         .as_deref()
-        .map(|env| oxploy_infra::db::services::env_var::seal_extra_env_text(env_key, env))
+        .map(|env| {
+            oxploy_infra::db::services::env_var::seal_extra_env_text(env_key, env).map(|sealed| {
+                oxploy_infra::db::services::env_var::keep_masked_lines(
+                    &sealed,
+                    env,
+                    item.env.as_deref(),
+                )
+            })
+        })
         .transpose()?;
     S::edit(&state.db, &id, |row| row.set_env(env)).await?.ok_or_else(|| missing::<S>(&id))?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Environment variables saved"})))
@@ -1125,6 +1169,7 @@ pub async fn save_connection<S: EngineStore>(
     Json(body): Json<SaveConnectionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
     // The port has to be in range and free of every application's published ports (upstream
     // postgres.ts:195-227).
     if let Some(port) = body.external_port
@@ -1447,8 +1492,8 @@ pub async fn import<S: EngineStore>(
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
     refuse_without_dump_tool(engine)?;
-    let item = load::<S>(&state.db, &id).await?;
-    let (source, overwrite) = import_body(&state, request).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
+    let (source, overwrite) = import_body(&auth, &state, request).await?;
     import_into(&state, engine, item, source, overwrite, None, crate::routers::actor_of(&auth))
         .await
 }
@@ -1480,8 +1525,8 @@ pub async fn import_logical<S: EngineStore>(
     refuse_without_dump_tool(engine)?;
     super::database_admin::Family::of(engine)?;
     super::database_admin::check_identifier("database", &database)?;
-    let item = load::<S>(&state.db, &id).await?;
-    let (source, overwrite) = import_body(&state, request).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
+    let (source, overwrite) = import_body(&auth, &state, request).await?;
     import_into(
         &state,
         engine,
@@ -1508,6 +1553,7 @@ fn refuse_without_dump_tool(engine: Engine) -> Result<(), ApiError> {
 /// Read the body of an import: the multipart upload, staged under the data directory, or the
 /// JSON that names an S3 object, which is checked to be there.
 async fn import_body(
+    auth: &AuthUser,
     state: &AppState,
     request: axum::extract::Request,
 ) -> Result<(ImportSource, bool), ApiError> {
@@ -1529,6 +1575,7 @@ async fn import_body(
         .await
         .map_err(|rejection| ApiError::BadRequest(format!("invalid JSON body: {rejection}")))?;
     body.validate()?;
+    super::ownership::destination(auth, &state.db, &body.destination_id).await?;
     check_s3_object(state, &body.destination_id, &body.s3_key).await?;
     Ok((
         ImportSource::S3 { destination_id: body.destination_id, s3_key: body.s3_key },
@@ -1633,7 +1680,7 @@ pub async fn flush<S: EngineStore>(
                 .to_owned(),
         ));
     }
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Delete).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     let result = ctx.docker().exec_in_container(&item.app_name, "sh", line).await?;
     // The client ends with 0 on an error too, such as a refused password, so its word counts.
@@ -1680,6 +1727,7 @@ pub async fn change_status<S: EngineStore>(
     Json(body): Json<ChangeStatusRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
     let status = match body.application_status.as_str() {
         "idle" => ApplicationStatus::Idle,
         "running" => ApplicationStatus::Running,
@@ -1714,7 +1762,7 @@ pub async fn stats<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     use futures::StreamExt;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     let mut stream = ctx.docker().stats(&item.app_name);
@@ -2000,7 +2048,7 @@ pub async fn change_password<S: EngineStore>(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
-    let existing = load::<S>(&state.db, &id).await?;
+    let existing = load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
     let container = existing.app_name.clone();
     let decrypt = |secret: &str| {
         crypto::decrypt_value(state.encryption_key.as_deref(), secret)
@@ -2107,7 +2155,7 @@ pub async fn rebuild<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     let _ = ctx.docker().stop_container(&item.app_name, Some(5)).await;
     let _ = ctx.docker().remove_container(&item.app_name, true).await;
@@ -2131,7 +2179,7 @@ pub async fn reload<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     stop_database(&ctx, S::ENGINE, &item).await?;
     start_database(&ctx, S::ENGINE, &item).await?;
@@ -2173,7 +2221,7 @@ pub async fn read_logs<S: EngineStore>(
     Query(params): Query<ReadLogsParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     let log_stream = ctx.docker().container_logs_once(&item.app_name, params.tail, params.since);
     use futures::StreamExt;
@@ -2225,6 +2273,9 @@ pub async fn move_database<S: EngineStore>(
     Json(body): Json<MoveDatabaseRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
+    super::ownership::environment(&auth, &state.db, &body.target_environment_id, Action::Create)
+        .await?;
     S::edit(&state.db, &id, |row| row.set_environment_id(body.target_environment_id))
         .await?
         .ok_or_else(|| missing::<S>(&id))?;
@@ -2356,7 +2407,7 @@ pub async fn update<S: EngineStore>(
     let engine = S::ENGINE;
     check_update_fields(engine, &body)?;
     checked_tls(&state, engine, body.enable_ssl, body.ssl_mode.as_deref())?;
-    let existing = load::<S>(&state.db, &id).await?;
+    let existing = load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
     super::require_attach_to_server(
         &auth,
         body.server_id.as_deref(),
@@ -2367,6 +2418,11 @@ pub async fn update<S: EngineStore>(
         Some(opt) => opt.as_deref(),
         None => existing.network_id.as_deref(),
     };
+    if let Some(server_id) = body.server_id.as_deref().map(str::trim).filter(|id| !id.is_empty())
+        && existing.server_id.as_deref() != Some(server_id)
+    {
+        super::ownership::server(&auth, &state.db, server_id).await?;
+    }
     let (resolved_server_id, resolved_network_id) =
         super::network::resolve_and_validate_target_network(
             &state.db,
@@ -2543,7 +2599,7 @@ pub async fn download_ca<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<axum::response::Response, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     let ca = database_ca(&state, &item).await?;
 
     let mut headers = axum::http::HeaderMap::new();
@@ -2635,7 +2691,7 @@ pub async fn connection<S: EngineStore>(
 ) -> Result<Json<DatabaseConnectionResponse>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     let sensitive = auth.can_read_sensitive();
     let password = if sensitive {
         crate::crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)

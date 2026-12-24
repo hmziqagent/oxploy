@@ -326,6 +326,13 @@ async fn services(
     Ok(resources)
 }
 
+pub(crate) async fn service_ids(
+    db: &DatabaseConnection,
+    in_environments: Option<&HashSet<String>>,
+) -> Result<HashSet<String>, ApiError> {
+    Ok(services(db, in_environments).await?.into_iter().map(|resource| resource.id).collect())
+}
+
 /// Every project, as these endpoints read it.
 async fn projects(db: &DatabaseConnection) -> Result<Vec<ProjectRow>, ApiError> {
     let rows = project::Entity::find()
