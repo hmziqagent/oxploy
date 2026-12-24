@@ -1181,22 +1181,43 @@ pub struct ClickQuery {
 }
 
 /// GET /app-services/v1/track/click/{token}?url=...
+///
+/// Redirects only when the token names a message and the message holds the link.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/app-services/v1/track/click/{token}", operation_id = "app_services_track_click", tag = "app-services", params(("token" = String, Path), ("url" = Option<String>, Query)), responses((status = 302)))]
+#[utoipa::path(get, path = "/app-services/v1/track/click/{token}", operation_id = "app_services_track_click", tag = "app-services", params(("token" = String, Path), ("url" = Option<String>, Query)), responses((status = 302), (status = 404)))]
 pub async fn track_click(
     State(state): State<AppState>,
     Path(token): Path<String>,
     Query(q): Query<ClickQuery>,
 ) -> Result<Response, ApiError> {
-    let target = q.url.unwrap_or_else(|| "/".to_owned());
-    // only allow http(s) redirects to avoid open redirect to weird schemes
-    let safe = if target.starts_with("https://") || target.starts_with("http://") {
-        target
-    } else {
-        "/".to_owned()
-    };
-    record_tracking(&state, &token, svc::EmailEventKind::Clicked, json!({"url": safe})).await;
-    Ok((StatusCode::FOUND, [(header::LOCATION, safe)]).into_response())
+    let unknown = || ApiError::NotFound("unknown tracking link".to_owned());
+    let target = q.url.ok_or_else(unknown)?;
+    let message = app_email_message::Entity::find()
+        .filter(app_email_message::Column::TrackingToken.eq(token.clone()))
+        .one(&state.db)
+        .await?
+        .ok_or_else(unknown)?;
+    let recorded = holds_link(&message.body_html, &message.body_text, &target);
+    let location = header::HeaderValue::from_str(&target).ok().filter(|_| recorded);
+    let location = location.ok_or_else(unknown)?;
+    record_tracking(&state, &token, svc::EmailEventKind::Clicked, json!({"url": target})).await;
+    Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response())
+}
+
+fn holds_link(html: &str, text: &str, target: &str) -> bool {
+    if !(target.starts_with("https://") || target.starts_with("http://")) {
+        return false;
+    }
+    let html = html.replace("&amp;", "&").replace("&#38;", "&");
+    links_of(&html).chain(links_of(text)).any(|link| {
+        link == target || link.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']) == target
+    })
+}
+
+fn links_of(body: &str) -> impl Iterator<Item = &str> {
+    body.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>')).filter_map(
+        |word| word.find("https://").or_else(|| word.find("http://")).map(|at| &word[at..]),
+    )
 }
 
 async fn record_tracking(state: &AppState, token: &str, kind: svc::EmailEventKind, meta: Value) {
