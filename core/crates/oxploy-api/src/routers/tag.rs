@@ -54,6 +54,16 @@ pub async fn list_tags(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<TagResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    if let Some(org) = auth.organization_id() {
+        let mine: Vec<_> = oxploy_infra::db::services::infra::find_all_tags(&state.db)
+            .await?
+            .into_iter()
+            .filter(|tag| tag.organization_id == org)
+            .map(TagResponse::from)
+            .collect();
+        let total = mine.len();
+        return Ok(Json(PaginatedResponse::from_slice(mine, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::tag::Entity,
     >(&state.db, params.page as u64, params.limit())
@@ -63,6 +73,18 @@ pub async fn list_tags(
 }
 
 /// Request body for creating a tag.
+async fn tag_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<oxploy_infra::db::entities::tag::Model, ApiError> {
+    let tag = oxploy_infra::db::services::infra::find_tag_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))?;
+    auth.require_org_match(&tag.organization_id, &format!("tag {id}"))?;
+    Ok(tag)
+}
+
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
@@ -93,6 +115,7 @@ pub async fn create_tag(
 ) -> Result<Json<TagResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    auth.require_org_match(&body.organization_id, "organization")?;
     let created = oxploy_infra::db::services::infra::create_tag(
         &state.db,
         body.name,
@@ -120,6 +143,7 @@ pub async fn delete_tag(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
+    tag_for(&auth, &state.db, &id).await?;
     let res = oxploy_infra::db::services::infra::delete_tag(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("tag {id} not found")));
@@ -144,9 +168,7 @@ pub async fn get_tag(
     Path(id): Path<String>,
 ) -> Result<Json<TagResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let tag = oxploy_infra::db::services::infra::find_tag_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))?;
+    let tag = tag_for(&auth, &state.db, &id).await?;
     Ok(Json(TagResponse::from(tag)))
 }
 
@@ -181,9 +203,7 @@ pub async fn update_tag(
 ) -> Result<Json<TagResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
-    let existing = oxploy_infra::db::services::infra::find_tag_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))?;
+    let existing = tag_for(&auth, &state.db, &id).await?;
 
     use sea_orm::ActiveModelTrait as _;
     let mut active: oxploy_infra::db::entities::tag::ActiveModel = existing.into();
@@ -226,6 +246,10 @@ pub async fn bulk_assign_tag(
     auth.require_permission(Action::Update, ResourceType::Application)?;
     if body.project_ids.is_empty() {
         return Err(ApiError::BadRequest("projectIds cannot be empty".into()));
+    }
+    tag_for(&auth, &state.db, &id).await?;
+    for project_id in &body.project_ids {
+        super::ownership::project(&auth, &state.db, project_id).await?;
     }
     let mut assigned = Vec::new();
     let mut failed = Vec::new();
@@ -280,6 +304,8 @@ pub async fn assign_tag(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     let project_id = body.project_id;
+    tag_for(&auth, &state.db, &id).await?;
+    super::ownership::project(&auth, &state.db, &project_id).await?;
     oxploy_infra::db::services::infra::assign_tag_to_project(
         &state.db,
         project_id.clone(),
@@ -321,6 +347,8 @@ pub async fn unassign_tag(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     let project_id = body.project_id;
+    tag_for(&auth, &state.db, &id).await?;
+    super::ownership::project(&auth, &state.db, &project_id).await?;
     oxploy_infra::db::services::infra::unassign_tag_from_project(&state.db, &project_id, &id)
         .await?;
     Ok(Json(serde_json::json!({

@@ -72,6 +72,8 @@ pub mod edge;
 pub mod entity;
 pub mod env;
 pub mod env_example;
+/// Validation of environment names.
+pub mod environment_name;
 pub mod error;
 pub mod git_branch;
 pub mod groups;
