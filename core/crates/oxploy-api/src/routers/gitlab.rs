@@ -420,6 +420,7 @@ pub async fn get_access_token(
 
     let exchanged = git_provider::exchange_code(
         &state.db,
+        &auth,
         git_provider::data_key(&state),
         TokenHost::Gitlab,
         &body.code,
@@ -481,6 +482,13 @@ pub async fn refresh_token(
                 .to_owned(),
         )
     })?;
+    git_provider::require_account_use(
+        &state.db,
+        &auth,
+        git_provider::provider_type_of(TokenHost::Gitlab),
+        Some(&account_id),
+    )
+    .await?;
     match git_token::refresh_now(
         &state.db,
         git_provider::data_key(&state),
