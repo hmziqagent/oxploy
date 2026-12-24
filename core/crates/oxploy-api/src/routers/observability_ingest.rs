@@ -456,6 +456,7 @@ async fn process_sentry_event(
         &state.db,
         &settings.project_id,
         trigger_event,
+        state.ai_pr_endpoint(),
     )
     .await;
     if !triggered.is_empty() {

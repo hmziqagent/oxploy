@@ -29,23 +29,22 @@ async fn fake_pr(State(state): State<PrState>, Json(body): Json<Value>) -> Json<
     }))
 }
 
-async fn start_fake_git() -> Result<(String, PrState, tokio::task::JoinHandle<()>), Failure> {
+async fn start_fake_git(port: u16) -> Result<(PrState, tokio::task::JoinHandle<()>), Failure> {
     let state = PrState::default();
     let app = Router::new().route("/repos/acme/app/pulls", post(fake_pr)).with_state(state.clone());
-    let listener = TcpListener::bind("127.0.0.1:0")
+    let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| Failure::new(format!("bind fake git: {e}")))?;
-    let addr: SocketAddr = listener.local_addr().map_err(|e| Failure::new(format!("addr: {e}")))?;
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    Ok((format!("http://{addr}/repos/acme/app/pulls"), state, handle))
+    Ok((state, handle))
 }
 
 /// Runs the AI agent workflow scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
-        let (fake_git_url, pr_state, _git_handle) = start_fake_git().await?;
+        let (pr_state, _git_handle) = start_fake_git(env.ai_pr_port()).await?;
         let api = env.api()?;
         let project_id = project(env, &api, "ai-workflow").await?;
 
@@ -60,7 +59,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let run = api
             .post(
                 &format!("projects/{project_id}/ai-agents/workflows/{wf_id}/runs"),
-                json!({"event":{"kind":"error_group","id":"eg1"},"requested_tool":"open_pr","fake_git_url": fake_git_url}),
+                json!({"event":{"kind":"error_group","id":"eg1"},"requested_tool":"open_pr"}),
             )
             .await?;
         env.eq("run status", &run.code(), &200);
@@ -183,7 +182,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("obs enable", &enable.code(), &200);
 
         // Workflow configured to trigger on error and post PR to fake git host.
-        let auto_wf = api.post(&format!("projects/{project_id}/ai-agents/workflows"), json!({"name":"auto-fix","trigger_kind":"error","trigger_config_json":{"fake_git_url": fake_git_url},"budget_cents":100,"tool_allowlist":["open_pr"]})).await?;
+        let auto_wf = api.post(&format!("projects/{project_id}/ai-agents/workflows"), json!({"name":"auto-fix","trigger_kind":"error","budget_cents":100,"tool_allowlist":["open_pr"]})).await?;
         env.eq("auto workflow created", &auto_wf.code(), &200);
         let auto_wf_json: Value = auto_wf.decode()?;
         let auto_wf_id = env.need(

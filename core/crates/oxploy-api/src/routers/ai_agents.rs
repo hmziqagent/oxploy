@@ -105,7 +105,6 @@ pub async fn list_workflows(
 pub struct RunWorkflowRequest {
     pub event: Option<Value>,
     pub requested_tool: Option<String>,
-    pub fake_git_url: Option<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -147,7 +146,7 @@ pub(crate) async fn execute_workflow_run(
     actor: &str,
     event: Value,
     requested_tool: String,
-    fake_git_url: Option<String>,
+    pr_endpoint: Option<&str>,
 ) -> Result<WorkflowRunResponse, ApiError> {
     let run = svc::create_run(db, wf, event.clone()).await?;
     let mut transcript: Vec<Value> = vec![
@@ -194,12 +193,10 @@ pub(crate) async fn execute_workflow_run(
     transcript.push(serde_json::json!({"type":"analysis", "message": "Analyzed trigger event and prepared fix proposal (read-only until approved workflow action).", "event": event}));
     let mut pr_url = None;
     let spent = estimated_cost;
-    let fake_git_url = fake_git_url
-        .or_else(|| event.get("fake_git_url").and_then(Value::as_str).map(ToOwned::to_owned));
     if requested_tool == "open_pr" {
-        if let Some(url) = fake_git_url {
+        if let Some(url) = pr_endpoint {
             let client = reqwest::Client::new();
-            let resp = client.post(&url).json(&serde_json::json!({"title":"Fix error from agent run","run_id": run.id, "project_id": wf.project_id, "event": event})).send().await;
+            let resp = client.post(url).json(&serde_json::json!({"title":"Fix error from agent run","run_id": run.id, "project_id": wf.project_id, "event": event})).send().await;
             match resp {
                 Ok(r) => {
                     let body_text = r.text().await.unwrap_or_default();
@@ -209,7 +206,7 @@ pub(crate) async fn execute_workflow_run(
                         .get("pull_request_url")
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned)
-                        .or_else(|| Some(url.clone()));
+                        .or_else(|| Some(url.to_owned()));
                     transcript.push(serde_json::json!({"type":"pr_opened", "url": pr_url}));
                 }
                 Err(e) => {
@@ -230,9 +227,8 @@ pub(crate) async fn execute_workflow_run(
                 }
             }
         } else {
-            // no fake git host configured; record proposed PR only
             pr_url = Some(format!("local://pending-pr/{}", run.id));
-            transcript.push(serde_json::json!({"type":"pr_proposed", "url": pr_url, "note":"No fake_git_url provided; PR recorded locally, no direct deploy"}));
+            transcript.push(serde_json::json!({"type":"pr_proposed", "url": pr_url, "note":"No pull request host is configured; PR recorded locally, no direct deploy"}));
         }
     }
 
@@ -260,6 +256,7 @@ pub(crate) async fn trigger_error_workflows_for_project(
     db: &sea_orm::DatabaseConnection,
     project_id: &str,
     event: Value,
+    pr_endpoint: Option<&str>,
 ) -> Vec<WorkflowRunResponse> {
     let Ok(workflows) = svc::list_workflows(db, project_id).await else { return vec![] };
     let mut out = Vec::new();
@@ -275,15 +272,6 @@ pub(crate) async fn trigger_error_workflows_for_project(
                 .unwrap_or("open_pr")
                 .to_owned()
         };
-        let fake_git_url =
-            event.get("fake_git_url").and_then(Value::as_str).map(ToOwned::to_owned).or_else(
-                || {
-                    wf.trigger_config_json
-                        .get("fake_git_url")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                },
-            );
         let mut trigger_event = event.clone();
         if let Value::Object(ref mut m) = trigger_event {
             m.insert("workflow_id".to_owned(), Value::String(wf.id.clone()));
@@ -295,7 +283,7 @@ pub(crate) async fn trigger_error_workflows_for_project(
             "error-ingest",
             trigger_event,
             requested_tool,
-            fake_git_url,
+            pr_endpoint,
         )
         .await
         {
@@ -333,7 +321,7 @@ pub async fn run_workflow(
         &auth.user_id(),
         event,
         requested_tool,
-        body.fake_git_url,
+        state.ai_pr_endpoint(),
     )
     .await?;
     Ok(Json(result))
