@@ -57,6 +57,40 @@ impl From<oxploy_infra::db::entities::patch::Model> for PatchResponse {
     }
 }
 
+async fn patch_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<oxploy_infra::db::entities::patch::Model, ApiError> {
+    let missing = || ApiError::NotFound(format!("patch {id} not found"));
+    let patch =
+        oxploy_infra::db::services::infra::find_patch_by_id(db, id).await?.ok_or_else(missing)?;
+    let service = patch.application_id.as_deref().or(patch.compose_id.as_deref());
+    let checked = match service {
+        Some(service) => super::ownership::any_service(auth, db, service, action).await,
+        None if super::ownership::instance_wide(auth) => Ok(()),
+        None => Err(missing()),
+    };
+    checked.map_err(|error| match error {
+        ApiError::NotFound(_) => missing(),
+        other => other,
+    })?;
+    Ok(patch)
+}
+
+async fn require_target(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<(), ApiError> {
+    if oxploy_infra::db::services::infra::find_patch_by_id(db, id).await?.is_some() {
+        return patch_for(auth, db, id, action).await.map(drop);
+    }
+    super::ownership::any_service(auth, db, id, action).await
+}
+
 /// List patches.
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -74,6 +108,24 @@ pub async fn list_patches(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PatchResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    if !visible.unrestricted() {
+        let mine: Vec<PatchResponse> = oxploy_infra::db::entities::patch::Entity::find()
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .filter(|patch| {
+                patch
+                    .application_id
+                    .as_deref()
+                    .or(patch.compose_id.as_deref())
+                    .is_some_and(|id| visible.service(id))
+            })
+            .map(PatchResponse::from)
+            .collect();
+        let total = mine.len();
+        return Ok(Json(PaginatedResponse::from_slice(mine, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::patch::Entity,
     >(&state.db, params.page as u64, params.limit())
@@ -130,6 +182,12 @@ pub async fn create_patch(
     Json(body): Json<CreatePatchRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
+    if let Some(id) = body.application_id.as_deref() {
+        super::ownership::application(&auth, &state.db, id, Action::Create).await?;
+    }
+    if let Some(id) = body.compose_id.as_deref() {
+        super::ownership::compose(&auth, &state.db, id, Action::Create).await?;
+    }
     body.validate()?;
     let file_path = validate_patch_file_path(&body.file_path)?;
 
@@ -170,9 +228,7 @@ pub async fn get_patch(
     Path(id): Path<String>,
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let patch = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+    let patch = patch_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(PatchResponse::from(patch)))
 }
 
@@ -193,6 +249,7 @@ pub async fn delete_patch(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
+    patch_for(&auth, &state.db, &id, Action::Delete).await?;
     let res = oxploy_infra::db::services::infra::delete_patch(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("patch {id} not found")));
@@ -233,9 +290,7 @@ pub async fn update_patch(
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
-    let existing = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+    let existing = patch_for(&auth, &state.db, &id, Action::Update).await?;
 
     let mut active: oxploy_infra::db::entities::patch::ActiveModel = existing.into();
     if let Some(content) = body.content {
@@ -296,9 +351,7 @@ pub async fn apply_single_patch(
 ) -> Result<Json<ApplyPatchResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
 
-    let patch = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+    let patch = patch_for(&auth, &state.db, &id, Action::Update).await?;
 
     if !patch.enabled {
         return Err(ApiError::BadRequest(format!("patch {id} is disabled")));
@@ -1117,6 +1170,7 @@ pub async fn list_application_patches(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<PatchResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    super::ownership::application(&auth, &state.db, &id, Action::Read).await?;
     let _target = resolve_application_target(&state.db, &id).await?;
     let patches =
         oxploy_infra::db::services::infra::find_patches_by_application(&state.db, &id).await?;
@@ -1140,6 +1194,7 @@ pub async fn list_compose_patches(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<PatchResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    super::ownership::compose(&auth, &state.db, &id, Action::Read).await?;
     let _target = resolve_compose_target(&state.db, &id).await?;
     let patches =
         oxploy_infra::db::services::infra::find_patches_by_compose(&state.db, &id).await?;
@@ -1180,9 +1235,7 @@ pub async fn toggle_patch_enabled(
             .map_err(|e| ApiError::BadRequest(format!("invalid toggle payload: {e}")))?
     };
 
-    let patch = oxploy_infra::db::services::infra::find_patch_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("patch {id} not found")))?;
+    let patch = patch_for(&auth, &state.db, &id, Action::Update).await?;
 
     let next_enabled = req.enabled.unwrap_or(!patch.enabled);
     let mut active: oxploy_infra::db::entities::patch::ActiveModel = patch.into();
@@ -1255,6 +1308,7 @@ pub async fn ensure_application_repo(
     Path(id): Path<String>,
 ) -> Result<Json<EnsureRepoResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::ownership::application(&auth, &state.db, &id, Action::Update).await?;
     let target = resolve_application_target(&state.db, &id).await?;
     ensure_repo_for_target(&state, target).await
 }
@@ -1276,6 +1330,7 @@ pub async fn ensure_compose_repo(
     Path(id): Path<String>,
 ) -> Result<Json<EnsureRepoResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::ownership::compose(&auth, &state.db, &id, Action::Update).await?;
     let target = resolve_compose_target(&state.db, &id).await?;
     ensure_repo_for_target(&state, target).await
 }
@@ -1297,6 +1352,7 @@ pub async fn ensure_repo(
     Path(id): Path<String>,
 ) -> Result<Json<EnsureRepoResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    require_target(&auth, &state.db, &id, Action::Update).await?;
     let target = resolve_any_target(&state.db, &id).await?;
     ensure_repo_for_target(&state, target).await
 }
@@ -1372,6 +1428,7 @@ pub async fn read_application_repo_directories(
     Query(query): Query<RepoDirectoriesQuery>,
 ) -> Result<Json<RepoDirectoriesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    super::ownership::application(&auth, &state.db, &id, Action::Read).await?;
     let target = resolve_application_target(&state.db, &id).await?;
     read_repo_directories_for_target(&state, target, query).await
 }
@@ -1394,6 +1451,7 @@ pub async fn read_compose_repo_directories(
     Query(query): Query<RepoDirectoriesQuery>,
 ) -> Result<Json<RepoDirectoriesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    super::ownership::compose(&auth, &state.db, &id, Action::Read).await?;
     let target = resolve_compose_target(&state.db, &id).await?;
     read_repo_directories_for_target(&state, target, query).await
 }
@@ -1416,6 +1474,7 @@ pub async fn read_repo_directories(
     Query(query): Query<RepoDirectoriesQuery>,
 ) -> Result<Json<RepoDirectoriesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    require_target(&auth, &state.db, &id, Action::Read).await?;
     let target = resolve_any_target(&state.db, &id).await?;
     read_repo_directories_for_target(&state, target, query).await
 }
@@ -1540,6 +1599,7 @@ pub async fn read_application_repo_file(
     Query(query): Query<RepoFileQuery>,
 ) -> Result<Json<RepoFileResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    super::ownership::application(&auth, &state.db, &id, Action::Read).await?;
     let target = resolve_application_target(&state.db, &id).await?;
     read_repo_file_for_target(&state, target, query).await
 }
@@ -1562,6 +1622,7 @@ pub async fn read_compose_repo_file(
     Query(query): Query<RepoFileQuery>,
 ) -> Result<Json<RepoFileResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    super::ownership::compose(&auth, &state.db, &id, Action::Read).await?;
     let target = resolve_compose_target(&state.db, &id).await?;
     read_repo_file_for_target(&state, target, query).await
 }
@@ -1584,6 +1645,7 @@ pub async fn read_repo_file(
     Query(query): Query<RepoFileQuery>,
 ) -> Result<Json<RepoFileResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    require_target(&auth, &state.db, &id, Action::Read).await?;
     let target = resolve_any_target(&state.db, &id).await?;
     read_repo_file_for_target(&state, target, query).await
 }
@@ -1702,6 +1764,7 @@ pub async fn save_application_file_as_patch(
     Json(body): Json<SaveFileAsPatchRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::ownership::application(&auth, &state.db, &id, Action::Update).await?;
     let target = resolve_application_target(&state.db, &id).await?;
     save_file_as_patch_for_target(&state, target, body).await
 }
@@ -1725,6 +1788,7 @@ pub async fn save_compose_file_as_patch(
     Json(body): Json<SaveFileAsPatchRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::ownership::compose(&auth, &state.db, &id, Action::Update).await?;
     let target = resolve_compose_target(&state.db, &id).await?;
     save_file_as_patch_for_target(&state, target, body).await
 }
@@ -1748,6 +1812,7 @@ pub async fn save_file_as_patch(
     Json(body): Json<SaveFileAsPatchRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    require_target(&auth, &state.db, &id, Action::Update).await?;
     let target = resolve_any_target(&state.db, &id).await?;
     save_file_as_patch_for_target(&state, target, body).await
 }
@@ -1833,6 +1898,7 @@ pub async fn mark_application_file_for_deletion(
     Json(body): Json<MarkFileForDeletionRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::ownership::application(&auth, &state.db, &id, Action::Update).await?;
     let target = resolve_application_target(&state.db, &id).await?;
     mark_file_for_deletion_for_target(&state, target, body).await
 }
@@ -1856,6 +1922,7 @@ pub async fn mark_compose_file_for_deletion(
     Json(body): Json<MarkFileForDeletionRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::ownership::compose(&auth, &state.db, &id, Action::Update).await?;
     let target = resolve_compose_target(&state.db, &id).await?;
     mark_file_for_deletion_for_target(&state, target, body).await
 }
@@ -1879,6 +1946,7 @@ pub async fn mark_file_for_deletion(
     Json(body): Json<MarkFileForDeletionRequest>,
 ) -> Result<Json<PatchResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    require_target(&auth, &state.db, &id, Action::Update).await?;
     let target = resolve_any_target(&state.db, &id).await?;
     mark_file_for_deletion_for_target(&state, target, body).await
 }
@@ -1979,6 +2047,7 @@ pub async fn clean_patch_repos(
     }
 
     if let Some(ref app_id) = req.application_id {
+        super::ownership::application(&auth, &state.db, app_id, Action::Delete).await?;
         let target = resolve_application_target(&state.db, app_id).await?;
         let dir = target.entity_dir(&state.config.data_dir)?;
         let cleaned = if dir.exists() {
@@ -1993,6 +2062,7 @@ pub async fn clean_patch_repos(
     }
 
     if let Some(ref compose_id) = req.compose_id {
+        super::ownership::compose(&auth, &state.db, compose_id, Action::Delete).await?;
         let target = resolve_compose_target(&state.db, compose_id).await?;
         let dir = target.entity_dir(&state.config.data_dir)?;
         let cleaned = if dir.exists() {
@@ -2004,6 +2074,12 @@ pub async fn clean_patch_repos(
             0
         };
         return Ok(Json(CleanPatchReposResponse { ok: true, cleaned }));
+    }
+
+    if !super::ownership::instance_wide(&auth) {
+        return Err(ApiError::Forbidden(
+            "only a platform administrator cleans every patch repository".to_owned(),
+        ));
     }
 
     let root = patch_repos_root(&state.config.data_dir)

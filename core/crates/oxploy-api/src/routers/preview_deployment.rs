@@ -51,6 +51,25 @@ impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDepl
     }
 }
 
+async fn preview_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<PreviewModel, ApiError> {
+    let missing = || ApiError::NotFound(format!("preview deployment {id} not found"));
+    let preview = oxploy_infra::db::services::infra::find_preview_deployment_by_id(db, id)
+        .await?
+        .ok_or_else(missing)?;
+    super::ownership::application(auth, db, &preview.application_id, action).await.map_err(
+        |error| match error {
+            ApiError::NotFound(_) => missing(),
+            other => other,
+        },
+    )?;
+    Ok(preview)
+}
+
 /// List preview deployments by application ID.
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -68,6 +87,19 @@ pub async fn list_preview_deployments(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PreviewDeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::PreviewDeployment)?;
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    if !visible.unrestricted() {
+        let mine: Vec<PreviewDeploymentResponse> =
+            oxploy_infra::db::entities::preview_deployment::Entity::find()
+                .all(&state.db)
+                .await?
+                .into_iter()
+                .filter(|preview| visible.service(&preview.application_id))
+                .map(PreviewDeploymentResponse::from)
+                .collect();
+        let total = mine.len();
+        return Ok(Json(PaginatedResponse::from_slice(mine, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::preview_deployment::Entity,
     >(&state.db, params.page as u64, params.limit())
@@ -117,6 +149,7 @@ pub async fn create_preview_deployment(
     Json(body): Json<CreatePreviewDeploymentRequest>,
 ) -> Result<Json<PreviewDeploymentResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
+    super::ownership::application(&auth, &state.db, &body.application_id, Action::Create).await?;
     body.validate()?;
     let preview = oxploy_infra::db::services::infra::create_preview_deployment(
         &state.db,
@@ -151,9 +184,7 @@ pub async fn get_preview_deployment(
     Path(id): Path<String>,
 ) -> Result<Json<PreviewDeploymentResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::PreviewDeployment)?;
-    let preview = oxploy_infra::db::services::infra::find_preview_deployment_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("preview deployment {id} not found")))?;
+    let preview = preview_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(PreviewDeploymentResponse::from(preview)))
 }
 
@@ -174,6 +205,7 @@ pub async fn delete_preview_deployment(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::PreviewDeployment)?;
+    preview_for(&auth, &state.db, &id, Action::Delete).await?;
     let res = oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("preview deployment {id} not found")));
@@ -809,6 +841,7 @@ pub async fn preview_deploy(
     Json(body): Json<PreviewDeployRequest>,
 ) -> Result<(axum::http::StatusCode, Json<PreviewDeployResponse>), ApiError> {
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
+    super::ownership::application(&auth, &state.db, &application_id, Action::Create).await?;
 
     body.validate()?;
 
@@ -964,6 +997,7 @@ pub async fn redeploy_preview_deploy(
     Path((application_id, preview_id)): Path<(String, String)>,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
+    super::ownership::application(&auth, &state.db, &application_id, Action::Create).await?;
     let (app, preview) = preview_of_application(&state, &application_id, &preview_id).await?;
 
     // What is built (PRV-017, PRV-022).
@@ -1439,6 +1473,7 @@ pub async fn destroy_preview_deploy(
     Path((application_id, preview_id)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::PreviewDeployment)?;
+    super::ownership::application(&auth, &state.db, &application_id, Action::Delete).await?;
     let (app, preview) = preview_of_application(&state, &application_id, &preview_id).await?;
     tear_down_preview(&state, &app, &preview).await.map_err(ApiError::Upstream)?;
     Ok(Json(serde_json::json!({"ok": true, "preview_id": preview_id})))

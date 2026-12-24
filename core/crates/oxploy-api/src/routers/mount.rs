@@ -131,6 +131,45 @@ fn parse_service_type(raw: &str) -> Result<ServiceType, ApiError> {
 }
 
 /// List mounts, optionally scoped by application, compose, or service type + ID.
+async fn mount_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<oxploy_infra::db::entities::mount::Model, ApiError> {
+    let label = format!("mount {id}");
+    let row = oxploy_infra::db::services::infra::find_mount_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("{label} not found")))?;
+    super::ownership::mount_owner(&row).require(auth, db, action, &label).await?;
+    Ok(row)
+}
+
+async fn require_input(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    input: &MountCreateInput,
+) -> Result<(), ApiError> {
+    let named = [
+        &input.application_id,
+        &input.compose_id,
+        &input.postgres_id,
+        &input.mysql_id,
+        &input.mariadb_id,
+        &input.mongo_id,
+        &input.redis_id,
+        &input.libsql_id,
+        &input.engine_database_id,
+    ]
+    .into_iter()
+    .find_map(|id| id.as_deref());
+    match named {
+        Some(id) => super::ownership::any_service(auth, db, id, Action::Create).await,
+        None if super::ownership::instance_wide(auth) => Ok(()),
+        None => Err(ApiError::BadRequest("the id of the mounted service is required".to_owned())),
+    }
+}
+
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -148,6 +187,15 @@ pub async fn list_mounts(
 ) -> Result<Json<PaginatedResponse<MountResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     let params = query.pagination();
+    let named = query
+        .service_id
+        .as_deref()
+        .or(query.application_id.as_deref())
+        .or(query.compose_id.as_deref());
+    if let Some(id) = named {
+        super::ownership::any_service(&auth, &state.db, id, Action::Read).await?;
+    }
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
     let rows = if let (Some(st), Some(sid)) = (query.service_type, query.service_id) {
         let parsed = parse_service_type(&st)?;
         oxploy_infra::db::services::infra::find_mounts_by_service(&state.db, parsed, &sid).await?
@@ -161,6 +209,13 @@ pub async fn list_mounts(
             .filter(oxploy_infra::db::entities::mount::Column::ComposeId.eq(compose_id))
             .all(&state.db)
             .await?
+    } else if !visible.unrestricted() {
+        oxploy_infra::db::entities::mount::Entity::find()
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .filter(|row| super::ownership::mount_owner(row).visible(&auth, &visible))
+            .collect()
     } else {
         oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::mount::Entity>(
             &state.db,
@@ -294,6 +349,7 @@ pub async fn create_mount(
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     let input = build_mount_input(body)?;
+    require_input(&auth, &state.db, &input).await?;
     let item =
         oxploy_infra::db::services::infra::create_mount_for_service(&state.db, input).await?;
     Ok(Json(MountResponse::from(item)))
@@ -319,6 +375,9 @@ pub async fn bulk_create_mounts(
     body.validate()?;
     let inputs: Vec<MountCreateInput> =
         body.mounts.into_iter().map(build_mount_input).collect::<Result<Vec<_>, _>>()?;
+    for input in &inputs {
+        require_input(&auth, &state.db, input).await?;
+    }
     let mut created = Vec::with_capacity(inputs.len());
     for input in inputs {
         let item =
@@ -346,6 +405,9 @@ pub async fn bulk_delete_mounts(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
     body.validate()?;
+    for id in &body.ids {
+        mount_for(&auth, &state.db, id, Action::Delete).await?;
+    }
     let mut deleted: u64 = 0;
     for id in &body.ids {
         let res = oxploy_infra::db::services::infra::delete_mount(&state.db, id).await?;
@@ -371,6 +433,7 @@ pub async fn list_named_by_app(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<MountResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    super::ownership::application(&auth, &state.db, &id, Action::Read).await?;
     let rows =
         oxploy_infra::db::services::infra::find_named_mounts_by_application(&state.db, &id).await?;
     Ok(Json(rows.into_iter().map(MountResponse::from).collect()))
@@ -394,6 +457,7 @@ pub async fn list_by_service(
 ) -> Result<Json<Vec<MountResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     let parsed = parse_service_type(&service_type)?;
+    super::ownership::any_service(&auth, &state.db, &service_id, Action::Read).await?;
     let rows =
         oxploy_infra::db::services::infra::find_mounts_by_service(&state.db, parsed, &service_id)
             .await?;
@@ -417,9 +481,7 @@ pub async fn get_mount(
     Path(id): Path<String>,
 ) -> Result<Json<MountResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let item = oxploy_infra::db::services::infra::find_mount_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("mount {id} not found")))?;
+    let item = mount_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(MountResponse::from(item)))
 }
 
@@ -463,9 +525,7 @@ pub async fn update_mount(
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
 
-    let existing = oxploy_infra::db::services::infra::find_mount_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("mount {id} not found")))?;
+    let existing = mount_for(&auth, &state.db, &id, Action::Update).await?;
 
     let mut active: oxploy_infra::db::entities::mount::ActiveModel = existing.into();
     if let Some(v) = body.mount_path {
@@ -506,6 +566,7 @@ pub async fn delete_mount(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
+    mount_for(&auth, &state.db, &id, Action::Delete).await?;
     let res = oxploy_infra::db::services::infra::delete_mount(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("mount {id} not found")));
