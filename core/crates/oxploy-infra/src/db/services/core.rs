@@ -1510,7 +1510,7 @@ pub async fn search_applications(
     let items = application::Entity::find()
         .filter(condition)
         .order_by_desc(Column::CreatedAt)
-        .offset(page * per_page)
+        .offset(page.saturating_mul(per_page).min(i64::MAX.unsigned_abs()))
         .limit(per_page)
         .all(db)
         .await?;

@@ -799,7 +799,7 @@ pub async fn list_transfers(
 ) -> Result<Json<PaginatedResponse<TransferResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
     let params = PaginationParams {
-        page: query.page.unwrap_or(1).max(1),
+        page: query.page.unwrap_or(1).clamp(1, crate::pagination::MAX_PAGE),
         per_page: query.per_page.unwrap_or(50).clamp(1, 200),
     };
 
