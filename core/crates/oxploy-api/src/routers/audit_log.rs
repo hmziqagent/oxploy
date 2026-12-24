@@ -79,6 +79,20 @@ pub struct AuditLogQuery {
     pub to_date: Option<String>,
 }
 
+fn visible_logs(auth: &AuthUser) -> sea_orm::Select<oxploy_infra::db::entities::audit_log::Entity> {
+    use oxploy_infra::db::entities::audit_log;
+
+    let all = audit_log::Entity::find();
+    match auth.organization_id() {
+        Some(org) if !auth.is_platform_admin() => {
+            all.filter(audit_log::Column::OrganizationId.eq(org))
+        }
+        Some(_) => all,
+        None if auth.is_platform_admin() => all,
+        None => all.filter(audit_log::Column::Id.is_in(Vec::<String>::new())),
+    }
+}
+
 /// List audit logs with pagination and optional filters.
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -100,7 +114,7 @@ pub async fn list_audit_logs(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(20).clamp(1, 200);
 
-    let mut find = oxploy_infra::db::entities::audit_log::Entity::find();
+    let mut find = visible_logs(&auth);
 
     if let Some(ref user_id) = query.user_id {
         find = find.filter(oxploy_infra::db::entities::audit_log::Column::UserId.eq(user_id));
@@ -166,7 +180,8 @@ pub async fn get_audit_log(
 ) -> Result<Json<AuditLogResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::AuditLog)?;
 
-    let log = oxploy_infra::db::entities::audit_log::Entity::find_by_id(&id)
+    let log = visible_logs(&auth)
+        .filter(oxploy_infra::db::entities::audit_log::Column::Id.eq(&id))
         .one(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to get audit log: {e}")))?
@@ -196,7 +211,7 @@ pub async fn export_audit_logs(
 ) -> Result<Json<Vec<AuditLogResponse>>, ApiError> {
     auth.require_admin()?;
 
-    let mut find = oxploy_infra::db::entities::audit_log::Entity::find();
+    let mut find = visible_logs(&auth);
 
     if let Some(ref user_id) = query.user_id {
         find = find.filter(oxploy_infra::db::entities::audit_log::Column::UserId.eq(user_id));
