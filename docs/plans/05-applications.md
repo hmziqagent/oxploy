@@ -118,6 +118,16 @@
 | BLD-024 | Framework and monorepo detection presets | T | ✅ | `cargo test -p oxploy-jobs preset_` passes 5 against real fixture checkouts on disk, 2026-12-11: Next.js (npm ci/run build/run start), Vite (static SPA, dist), Go, Rust and Python give the expected frameworks, builders and commands; a pnpm workspace member is answered from the root (`cd apps/web && pnpm run build`, root buildPath) — the root-package-manager fix for member scripts is in `core/crates/oxploy-domain/src/build_preset.rs`; a Dockerfile wins, and symlinks are not followed | — |
 | BLD-025 | Builder memory warnings and a parallel build cap | P | ✅ | The Railpack warning half is proven live by `just e2e app_git_railpack` (14/14): the deploy log carries the under-4-GiB warning on the 2.5 GiB test bed, and no other builder draws it (only Railpack has a documented floor, `BuildType::min_host_memory_bytes`). The parallel-build cap is JOB-004's, unchanged by this step | — |
 | BLD-026 | Register images built by external CI, with scoped tokens | T | ✅ | `cargo test -p oxploy-api --test api_project_tests ci_token` passes, 2026-12-11: `POST /ci/images` with app A's token registers the image on A only (the route takes no application id), app B is untouched, and after `DELETE` revokes the token it authenticates nothing (401). The revocation write itself was broken (it asked the converted ActiveModel `is_not_set()`, always false) and is fixed in `core/crates/oxploy-api/src/routers/ci_token.rs` | — |
+| APP-024 | Build context and Dockerfile paths stay inside the clone | O | ❌ | Stored unchecked (`core/crates/oxploy-api/src/routers/application.rs:3364`) and joined to the build folder (`core/crates/oxploy-jobs/src/build.rs:247`) | P05.S34 |
+| APP-025 | Deploy writes never follow links committed in a repository | O | ❌ | `core/crates/oxploy-jobs/src/deploy.rs:1875` writes the compose file, `.env` and file mounts without checking for symlinks. `core/crates/oxploy-infra/src/git/patch.rs` already has the guard to reuse | P05.S34 |
+| PRV-029 | Previews from any branch or image tag, with their own volumes | DC | ❌ | A preview needs a pull request number (`core/crates/oxploy-api/src/routers/preview_deployment.rs`) and there is no per-preview volume copy | P05.S35 |
+| PRV-030 | A preview does not get the production volumes or published ports | O | ❌ | Only public-fork previews lose the mounts; published ports apply to every preview (`core/crates/oxploy-jobs/src/deploy.rs:1109`) | P05.S35 |
+| PRV-031 | A reopened pull request gets its preview again, and the preview limit holds under concurrency | O | ❌ | Only `opened` and `synchronize` deploy (`core/crates/oxploy-api/src/routers/github.rs:235`). The limit is counted without a lock (`core/crates/oxploy-api/src/routers/preview_deployment.rs:861`; concurrency not reproduced) | P05.S35 |
+| PRV-032 | Image labels cannot add proxy routes for a preview | O | ❌ | No override of image labels was found for preview containers; Traefik reads container labels (`core/crates/oxploy-traefik/src/setup.rs:322`). From reading code; not reproduced | P05.S35 |
+| APP-026 | Deleting an application cancels its deploys, removes its files and reports failed removals | O | ❌ | `core/crates/oxploy-api/src/routers/application.rs:3976` cancels no queued or running job and leaves the mount files; container removal errors are only logged (`core/crates/oxploy-api/src/routers/application.rs:3773`) | P05.S36 |
+| APP-027 | A copied application gets its own webhook secrets | O | ❌ | The copy clears only the refresh token (`core/crates/oxploy-api/src/routers/transfer.rs:1604`) | P05.S36 |
+| APP-028 | HTTP health checks work on Railpack images | O | ❌ | The generated check needs curl or wget (`core/crates/oxploy-domain/src/health_check.rs:523`) and the Railpack build adds neither. Image content not verified | P05.S36 |
+| BLD-027 | Private base images from a second registry can be pulled during a build | O | ❌ | The build logs in to one registry only (`core/crates/oxploy-jobs/src/build.rs:164`). Not reproduced | P05.S36 |
 
 ## Steps
 
@@ -411,4 +421,29 @@
 - **Do:** Give the E2E harness a registry both sides can reach: the DinD daemon pushing over HTTP (an insecure-registry setting scoped to the test bed) and the server process reading digests on loopback. Then prove `image_auto_update`: a second digest pushed to the registry queues a deploy in `redeploy` mode and only alerts in `notify` mode. Split out of P05.S11 in the verification pass. Done, 2026-12-14: `just e2e image_auto_update` passes 20/20 on fork CI run 49422690810.
 - **Acceptance:** Pushing a new digest to a local registry redeploys an app in redeploy mode, and only sends an alert in notify mode.
 - **Verify:** `just e2e image_auto_update`
+- **Size:** M
+
+### P05.S34 — Confine repository paths
+- **Features:** APP-024, APP-025
+- **Depends on:** —
+- **Do:** Validate both paths at the API and again in the job: relative, no parent components, resolved inside the clone. Refuse to read or write through a symlink that leaves the clone, using the guard of the patch editor for every deploy-time read and write.
+- **Acceptance:** An invalid path is refused at the API and by the job, and a deploy of a repository with an unsafe link fails without writing outside its folder.
+- **Verify:** `cargo test -p oxploy-api` and `cargo test -p oxploy-jobs` for the path tests
+- **Size:** M
+
+### P05.S35 — Isolated previews from pull requests, branches and tags
+- **Features:** PRV-029, PRV-030, PRV-031, PRV-032
+- **Depends on:** P05.S34
+- **Refs:** `ref/dokploy/packages/server/src/services/preview-deployment.ts`
+- **Do:** Give each preview its own copy of volumes and file mounts, with a per-storage opt-in to share. Publish no host ports. Accept a branch or an image tag without a pull request, reusing the preview on a repeat. Deploy on reopen, count the limit under a lock, and set the routing labels so that image labels cannot add to them.
+- **Acceptance:** A preview writes nothing into production data, publishes no port, and a branch preview and a reopened pull request both deploy.
+- **Verify:** `cargo test -p oxploy-api preview` and `cargo test -p oxploy-jobs preview`
+- **Size:** L
+
+### P05.S36 — Application delete, copy and build gaps
+- **Features:** APP-026, APP-027, APP-028, BLD-027
+- **Depends on:** —
+- **Do:** Cancel the deploy jobs before teardown and have the job re-read the row before creating anything. Remove the application folder on each server and return the error when a container cannot be removed. Reset webhook secrets on copy. Add curl to Railpack images. Log the build in to every registry attached to the application.
+- **Acceptance:** Each of the four cases has a test that fails on the old code.
+- **Verify:** `cargo test -p oxploy-api` and `cargo test -p oxploy-jobs` for those tests
 - **Size:** M

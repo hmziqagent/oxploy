@@ -34,6 +34,11 @@
 | SEC-010 | Recover encrypted data after a changed master key | P | ✅ | `cargo test -p oxploy-cli key_recovery` passes on real Postgres: `key_recovery_reseals_old_key_rows_and_lists_unopened` proves an `env_var` row and an application `.env` blob line sealed with an older key open under the current key after recovery, a row sealed with an ungiven key is listed (`env_var id=… value -`) and left byte for byte, and a current-key row is untouched. | — |
 | SEC-011 | The rotation walks every sealed value | O | ✅ | `cargo test -p oxploy-cli migrate_secret_` passes on real Postgres: `migrate_secret_walk_rotates_uncovered_tables_and_rolls_back` proves `env_var`, `instance_variable`, `registry` and an application `.env` blob line rotate from the old key to the new with none still opening under the old, and a value the old key cannot open fails the whole rotation leaving every row unchanged. | — |
 | ENV-013 | A sealed value of a compose comes back as it was sealed | O | ✅ | `cargo test -p oxploy-api compose_env_seal` passes on real Postgres: a value with a space and one with a quote, added through `POST /compose/{id}/env-vars`, read back whole from the variable list and from `GET /compose/{id}/environment`, are sealed in the stored blob and the `env_var` rows, and a pre-P15.S08 blob sealing the encoded text still reads as the value. | — |
+| ENV-014 | Comments in .env.example are not read as values | O | ❌ | A comment after an empty or quoted value becomes part of the value (`core/crates/oxploy-domain/src/env_example.rs:133`) | P15.S10 |
+| ENV-015 | Saving a masked environment keeps the real values | O | ❌ | The mask is stored as the value (`core/crates/oxploy-api/src/routers/env_vars.rs:671`) | P15.S10 |
+| ENV-016 | Environment names are validated and unique in a project | O | ❌ | Only the length is checked (`core/crates/oxploy-api/src/routers/environment.rs:45`) | P15.S10 |
+| SEC-012 | Delete BuildKit history after builds with secret build arguments | T | ❌ | Secret values are passed as build arguments (`core/crates/oxploy-jobs/src/build.rs:358`) and the history is kept | P15.S10 |
+| SEC-013 | Log masking leaves ordinary words readable | O | ❌ | Every value of 8 bytes or more is masked (`core/crates/oxploy-jobs/src/redact.rs:41`) | P15.S10 |
 
 ## Steps
 
@@ -112,3 +117,11 @@
 - **Acceptance:** After a rotation every sealed value opens under the new key and none under the old.
 - **Verify:** `cargo test -p oxploy-cli migrate_secret_`
 - **Size:** S
+
+### P15.S10 — Environment input and secret handling
+- **Features:** ENV-014, ENV-015, ENV-016, SEC-012, SEC-013
+- **Depends on:** —
+- **Do:** Parse inline comments, keep the stored value where the input equals the mask, validate environment names, delete the build history record after a build with a secret argument, and exempt common non-secret values from masking.
+- **Acceptance:** Each case has a test.
+- **Verify:** `cargo test -p oxploy-domain env`, `cargo test -p oxploy-api env_vars` and `cargo test -p oxploy-jobs redact`
+- **Size:** M

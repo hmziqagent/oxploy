@@ -82,6 +82,10 @@
 | DCK-021 | Build cache listing of a remote server | O | ✅ | Verified 2026-12-15 (P11.S16): `build_cache_remote` passes on dispatch run 49512657423 (25 checks) — a seed image is built on node B itself, and `GET /docker/build-cache?server_id=<node B>` then answers records the same listing did not have before the build, none of which the panel host's own listing holds. | — |
 | DCK-022 | Registry credentials on a Swarm service updated through the API | O | ✅ | Verified 2026-12-15 (P11.S17): `swarm_service_update_auth` passes on dispatch run 49527510147 (39 checks) — on a two-node Swarm (manager B, worker C paused while the service starts, C lacking the private image), the registry credentials attached to node B are stored on the service by a secret rotation, node C is reactivated and node B drained through `POST /cluster/nodes`, and the service's task then runs on node C, which pulled the private image it never held. | — |
 | DCK-023 | One-shot helper containers report their exit code instead of a wait error | O | ✅ | Verified 2026-12-15 (P11.S18): found by `volume_file_browser_round_trips_into_a_mounted_container` on CI run 49445084362, where a symlink escape answered 502 (Docker container wait error, empty message) instead of 400. Bollard turns every positive wait_container exit code into DockerContainerWaitError, so the volume helper exits 3, 4 and 5 could never reach their 404, 422 and 400 mapping; wait_container_exit_code (`core/crates/oxploy-infra/src/docker/client.rs`) now returns the code carried by that error. Proven on CI run 49464970919: the volume test 400, 422 and 404 exits against a real daemon. | — |
+| DCK-024 | Container details and file browsing respect scope, capabilities and secret masking | O | ❌ | Plain Docker read is enough for one inspect route (`core/crates/oxploy-api/src/routers/docker.rs:586`) and for the container and volume explorers (`core/crates/oxploy-api/src/routers/docker.rs:962`), and members have it (`core/crates/oxploy-domain/src/permissions.rs:489`) | P11.S19 |
+| DCK-025 | Images pinned by digest are cleaned up | O | ❌ | Images without tags are skipped (`core/crates/oxploy-jobs/src/cleanup.rs:693`) | P11.S20 |
+| SRV-031 | The data directory, env files and database dumps are private to the service user | O | ❌ | Created with default modes: `install.sh:434`, `core/crates/oxploy-jobs/src/deploy.rs:1881`, `core/crates/oxploy-infra/src/update.rs:916`. Effective permissions not checked on a live host | P11.S20 |
+| SRV-032 | Package updates install new dependencies and recover from an interrupted run | O | ❌ | `apt-get upgrade` without `--with-new-pkgs` (`core/crates/oxploy-infra/src/server/patching.rs:390`) and no `dpkg --configure -a` | P11.S20 |
 
 ## Steps
 
@@ -249,3 +253,19 @@
 - **Acceptance:** A helper exiting 3, 4 or 5 answers 404, 422 or 400 through the volume browser, not 502.
 - **Verify:** `cargo test -p oxploy-api --test server_p11_verify_tests volume_file_browser`
 - **Size:** S
+
+### P11.S19 — Gate container and volume reads
+- **Features:** DCK-024, IAM-012, IAM-033
+- **Depends on:** —
+- **Do:** Give every inspect and explorer route the same scope, capability and masking checks, and require an administrator where no resource owns the container or volume.
+- **Acceptance:** A member and a read token see no unmasked environment and no files outside their scope.
+- **Verify:** `cargo test -p oxploy-api docker`
+- **Size:** M
+
+### P11.S20 — Host file modes, updates and image cleanup
+- **Features:** DCK-025, SRV-031, SRV-032
+- **Depends on:** —
+- **Do:** Create the data directory 0700 and secret files 0600, locally and over SSH. Upgrade with new packages, finish an interrupted dpkg run and wait for the lock. Treat an unused digest-only image as removable.
+- **Acceptance:** New files have the stated modes and the generated scripts and cleanup decision are covered by tests.
+- **Verify:** `cargo test -p oxploy-infra patching` and `cargo test -p oxploy-jobs cleanup`
+- **Size:** M

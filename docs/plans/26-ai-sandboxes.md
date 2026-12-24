@@ -14,15 +14,18 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| AIX-001 | AI gateway: OpenAI-compatible API, keys, budgets, usage | T | ✅ | `core/crates/oxploy-api/tests/ai_gateway_api_tests.rs` (fake provider: non-stream+SSE response, budget 429, usage token counts) green in CI test run 49802239199 (`23d6f02a`); e2e `ai_gateway` green in 49807478464. | — |
+| AIX-001 | AI gateway: OpenAI-compatible API, keys, budgets, usage | T | 🟡 | Reopened 2026-12-24: budgets and rate limits do not hold, see AIX-011. Earlier evidence: `core/crates/oxploy-api/tests/ai_gateway_api_tests.rs` (fake provider: non-stream+SSE response, budget 429, usage token counts) green in CI test run 49802239199 (`23d6f02a`); e2e `ai_gateway` green in 49807478464. | P26.S06 |
 | AIX-002 | AI assistant over a project's errors, logs and traces | T | ✅ | E2E `ai_assistant` green in 49807478464 (`23d6f02a`): read-only chat returns answer+citations, mutating ask creates pending action, approve records decision. Log content sanitized as untrusted data in code path. | — |
-| AIX-003 | Agents and workflows: fix an error, open a PR | T | ✅ | E2E `ai_workflow` PASS 38/0 in 49904658075 (`e67c6c4a`): manual run posts a PR to the local fake Git host and persists transcript/audit record (pr_opened, memory_updated, run_completed); budget exceeded stops the run; off-allowlist tool is denied; a Sentry error envelope for the project auto-triggers the error workflow as actor `error-ingest` and opens a fake-Git PR. | — |
+| AIX-003 | Agents and workflows: fix an error, open a PR | T | 🟡 | Reopened 2026-12-24: the agent run is simulated and calls no model (`core/crates/oxploy-api/src/routers/ai_agents.rs:193`). Earlier evidence: E2E `ai_workflow` PASS 38/0 in 49904658075 (`e67c6c4a`): manual run posts a PR to the local fake Git host and persists transcript/audit record (pr_opened, memory_updated, run_completed); budget exceeded stops the run; off-allowlist tool is denied; a Sentry error envelope for the project auto-triggers the error workflow as actor `error-ingest` and opens a fake-Git PR. | P26.S08 |
 | AIX-004 | Docker sandboxes: exec, files, snapshots, egress rules, preview URLs | T | ✅ | Verified 2026-12-18 on a Debian 13 testbed running as root: `sandbox_isolation` PASS 56/0 (log sha256 0eca2edab4c674a7b7fefa7e0a9badf36523414b161141e107816abdc20cfa00) — fresh install refuses sandboxes and previews; enabled sandbox runs with no Docker socket, no host Docker reach, default NetworkMode=none egress blocked, panel and metadata unreachable, cross-sandbox isolation, files write/read/list, snapshot create/list/restore (docker commit), tty exec option, hard timeout kills/refuses, tokenized preview serves real HTTP, and an allowlist sandbox blocks non-allowlisted egress while reaching the allowlisted bridge target end-to-end. Remaining limitations: PTY is the tty exec option only (no websocket interactive PTY); snapshot restore recreates the container (filesystem preserved, process state not). | — |
 | AIX-005 | Firecracker sandboxes | T | 🟡 | Implemented API/provider selection; returns 422 validation when /dev/kvm or OXPLOY_FIRECRACKER_BIN missing. Hardware blocker: no KVM/Firecracker host in CI/testbed; Firecracker isolation suite not runnable (honest yellow). | P26.S05 |
 | AIX-006 | Workspace preview gateway | T | ✅ | Implemented: previews are denied when disabled; enabling sandboxes lets a sandbox create a tokenized preview path and the gateway serves real HTTP content from a sandbox-local responder; bad tokens are denied. Verified 2026-12-17 in native Docker CI: `sandbox_isolation` PASS 53/0 in workflow run 50016382067 (`verify/p26d` at ed130306). The preview gateway forwards real HTTP through the sandbox's own Docker exec transport without weakening `NetworkMode=none` isolation (no Docker socket, no host network); streaming/WebSocket upgrade is not implemented, which is beyond the P26.S04 acceptance (previews off by default, tokenized preview URLs). | — |
 | AIX-007 | Skills and a guided setup for coding agents | T | ✅ | E2E `ai_assistant` PASS 25/0 in 49904658075 (`e67c6c4a`): skill upsert/list persists `deploy-fix`; agent setup returns the project id, ai-gateway base URL and a dedicated scoped-key guidance note. | — |
 | AIX-008 | MCP servers for agents, per project | T | ✅ | E2E `ai_workflow` PASS 38/0 in 49904658075 (`e67c6c4a`): MCP server created per project; proxy invoke of allowlisted `echo` reaches the fake MCP server and returns its result; a non-allowlisted tool is denied 403. | — |
 | AIX-009 | Embeddings and workflow memory | T | ✅ | E2E `ai_gateway` PASS 23/0 in 49904658075 (`e67c6c4a`) asserts the OpenAI-compatible embeddings proxy response (vector + usage); E2E `ai_workflow` PASS 38/0 in 49904658075 (`e67c6c4a`) asserts workflow memory `last_run` is set and `memory_updated` appears in the transcript. | — |
+| AIX-010 | Anthropic Messages API on the AI gateway | T | ❌ | Only chat completions, embeddings and responses (`core/crates/oxploy-api/src/routers/ai_gateway.rs`) | P26.S07 |
+| AIX-011 | AI gateway budgets and rate limits hold | O | ❌ | Streamed calls record no usage and the rate limit is never read (`core/crates/oxploy-api/src/routers/ai_gateway.rs:366`) | P26.S06 |
+| AIX-012 | Sandbox, AI gateway, agent and assistant routes check project access | O | ❌ | They check the role and that the project exists, not organization or project access (`core/crates/oxploy-api/src/routers/sandboxes.rs`, `core/crates/oxploy-api/src/routers/ai_gateway.rs`) | P26.S06 |
 
 ## Steps
 
@@ -66,6 +69,29 @@
 - **Verify:** `just e2e sandbox_isolation_firecracker`
 - **Size:** XL
 
+### P26.S06 — AI gateway limits and project access
+- **Features:** AIX-001, AIX-011, AIX-012
+- **Depends on:** —
+- **Do:** Check project access on every sandbox, gateway, agent and assistant route. Count usage of streamed calls, enforce the rate limit and reserve budget before a call.
+- **Acceptance:** Callers without access get 404, and a streamed call counts against budget and rate.
+- **Verify:** `cargo test -p oxploy-api ai_` and `cargo test -p oxploy-api sandbox`
+- **Size:** M
+
+### P26.S07 — Anthropic Messages API
+- **Features:** AIX-010
+- **Depends on:** P26.S06
+- **Do:** Add messages and token counting with streaming and provider-shaped errors. Count cache tokens against budgets and cap bodies.
+- **Acceptance:** A fake provider receives a streamed message and usage is recorded.
+- **Verify:** `cargo test -p oxploy-api ai_gateway`
+- **Size:** M
+
+### P26.S08 — Real agent runs
+- **Features:** AIX-003
+- **Depends on:** P26.S06
+- **Do:** Replace the simulated analysis and pull request with a model call and a real Git provider call, or answer 501 until then. Remove the test-only URL field from the request.
+- **Acceptance:** A run either opens a pull request on a fake provider from a model answer, or says it is not implemented.
+- **Verify:** `cargo test -p oxploy-api ai_agents`
+- **Size:** L
 
 ## Implementation note
 
