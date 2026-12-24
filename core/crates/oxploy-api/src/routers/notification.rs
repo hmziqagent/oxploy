@@ -5,6 +5,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -18,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Default organization ID used when no explicit org is provided.
-const DEFAULT_ORG_ID: &str = "default";
 
 /// Shared bearer token enabling the public threshold receiver (defer #15).
 /// Fail-closed: while unset/empty, the receiver answers 503. There is
@@ -180,13 +180,24 @@ pub async fn list_notifications(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<NotificationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::notification::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<NotificationResponse> =
-        result.data.into_iter().map(NotificationResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let mine: Vec<NotificationResponse> = own_notifications(&state, &auth)
+        .await?
+        .into_iter()
+        .map(NotificationResponse::from)
+        .collect();
+    let total = mine.len();
+    Ok(Json(PaginatedResponse::from_slice(mine, &params, total)))
+}
+
+async fn own_notifications(
+    state: &AppState,
+    auth: &AuthUser,
+) -> Result<Vec<oxploy_infra::db::entities::notification::Model>, ApiError> {
+    Ok(oxploy_infra::db::services::infra::find_all_notifications(&state.db)
+        .await?
+        .into_iter()
+        .filter(|n| tenancy::sees_org(auth, Some(&n.organization_id)))
+        .collect())
 }
 
 /// Request body for creating a notification.
@@ -872,7 +883,7 @@ pub async fn test_all_notifications(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Notification)?;
-    let all = oxploy_infra::db::services::infra::find_all_notifications(&state.db).await?;
+    let all = own_notifications(&state, &auth).await?;
 
     let mut results = Vec::with_capacity(all.len());
     let mut sent = 0usize;
@@ -1148,12 +1159,11 @@ pub async fn get_email_providers(
 ) -> Result<Json<Vec<EmailProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
 
-    let mut notifications: Vec<_> =
-        oxploy_infra::db::services::infra::find_all_notifications(&state.db)
-            .await?
-            .into_iter()
-            .filter(|n| n.email_id.is_some() || n.resend_id.is_some())
-            .collect();
+    let mut notifications: Vec<_> = own_notifications(&state, &auth)
+        .await?
+        .into_iter()
+        .filter(|n| n.email_id.is_some() || n.resend_id.is_some())
+        .collect();
     notifications.sort_by(|a, b| {
         a.name.cmp(&b.name).then_with(|| a.notification_id.cmp(&b.notification_id))
     });
@@ -1556,7 +1566,7 @@ pub async fn create_slack(
         &state.db,
         body.name.clone(),
         NotificationType::Slack,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let slack =
@@ -1600,7 +1610,7 @@ pub async fn create_discord(
         &state.db,
         body.name.clone(),
         NotificationType::Discord,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let discord = oxploy_infra::db::services::infra::create_discord(
@@ -1662,7 +1672,7 @@ pub async fn create_telegram(
         &state.db,
         body.name.clone(),
         NotificationType::Telegram,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let telegram = oxploy_infra::db::services::infra::create_telegram(
@@ -1757,7 +1767,7 @@ pub async fn create_email(
         &state.db,
         body.name.clone(),
         NotificationType::Email,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let email = oxploy_infra::db::services::infra::create_email(
@@ -1811,7 +1821,7 @@ pub async fn create_resend(
         &state.db,
         body.name.clone(),
         NotificationType::Resend,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let resend = oxploy_infra::db::services::infra::create_resend(
@@ -1859,7 +1869,7 @@ pub async fn create_gotify(
         &state.db,
         body.name.clone(),
         NotificationType::Gotify,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let gotify = oxploy_infra::db::services::infra::create_gotify(
@@ -1908,7 +1918,7 @@ pub async fn create_ntfy(
         &state.db,
         body.name.clone(),
         NotificationType::Ntfy,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let ntfy = oxploy_infra::db::services::infra::create_ntfy(
@@ -1957,7 +1967,7 @@ pub async fn create_mattermost(
         &state.db,
         body.name.clone(),
         NotificationType::Mattermost,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let mattermost = oxploy_infra::db::services::infra::create_mattermost(
@@ -2005,7 +2015,7 @@ pub async fn create_custom(
         &state.db,
         body.name.clone(),
         NotificationType::Custom,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let custom = oxploy_infra::db::services::infra::create_custom_notification(
@@ -2052,7 +2062,7 @@ pub async fn create_lark(
         &state.db,
         body.name.clone(),
         NotificationType::Lark,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let lark = oxploy_infra::db::services::infra::create_lark(&state.db, body.webhook_url).await?;
@@ -2094,7 +2104,7 @@ pub async fn create_teams(
         &state.db,
         body.name.clone(),
         NotificationType::Teams,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let teams =
@@ -2137,7 +2147,7 @@ pub async fn create_pushover(
         &state.db,
         body.name.clone(),
         NotificationType::Pushover,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let pushover = oxploy_infra::db::services::infra::create_pushover(

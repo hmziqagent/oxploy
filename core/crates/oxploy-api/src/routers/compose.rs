@@ -575,6 +575,14 @@ pub async fn create_compose(
     Json(body): Json<CreateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Github,
+        body.github_id.as_deref(),
+    )
+    .await?;
     super::require_attach_to_server(&auth, body.server_id.as_deref(), None)?;
     body.validate()?;
     // J-22 (run 6): the name doubles as `app_name` and later becomes a
@@ -629,6 +637,8 @@ pub async fn create_compose(
             })?
     };
 
+    crate::tenancy::require_target_environment(&auth, &state.db, &environment_id, Action::Create)
+        .await?;
     let source_type = created_source_type(body.compose_source_type.as_deref())?;
     let trigger_type = created_trigger_type(body.trigger_type.as_deref())?;
     let compose_type = created_compose_type(body.compose_type.as_deref())?;
@@ -1029,6 +1039,14 @@ pub async fn update_compose(
     Json(body): Json<UpdateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Compose)?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Github,
+        body.github_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
@@ -3689,12 +3707,16 @@ pub async fn search(
 ) -> Result<Json<PaginatedResponse<ComposeResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
     let per_page = params.per_page.clamp(1, 100);
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::compose::Entity,
-    >(&state.db, params.page as u64, per_page as u64)
-    .await?;
-
-    let mut items = compose_responses(&state.db, result.data).await?;
+    let allowed_envs = auth.allowed_environment_ids(&state.db).await?;
+    let found = oxploy_infra::db::entities::compose::Entity::find().all(&state.db).await?;
+    let visible: Vec<_> = found
+        .into_iter()
+        .filter(|c| {
+            allowed_envs.as_ref().is_none_or(|set| set.contains(&c.environment_id))
+                && auth.can_access_service(&c.compose_id)
+        })
+        .collect();
+    let mut items = compose_responses(&state.db, visible).await?;
 
     // Server-side filtering by query string
     if let Some(ref q) = params.q {
@@ -3725,7 +3747,7 @@ pub async fn search(
 
     let pagination = PaginationParams { page: params.page, per_page };
     let total = items.len();
-    Ok(Json(PaginatedResponse::new(items, &pagination, total)))
+    Ok(Json(PaginatedResponse::from_slice(items, &pagination, total)))
 }
 
 /// Up to 500 log chunks of `container_id` from the daemon `ctx` reaches, as
@@ -3923,6 +3945,13 @@ pub async fn move_compose(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
+    crate::tenancy::require_target_environment(
+        &auth,
+        &state.db,
+        &body.target_environment_id,
+        Action::Create,
+    )
+    .await?;
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     active.environment_id = Set(body.target_environment_id);
 
@@ -4926,6 +4955,7 @@ pub async fn deploy_template(
     Json(body): Json<DeployTemplateRequest>,
 ) -> Result<Json<TemplateDeployment>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
     // P17.S17 (UI-034): the name doubles as the docker compose project, so
     // refuse what create_compose refuses, before anything is made.
     super::validate_name_arg(&body.name)?;
@@ -5041,6 +5071,8 @@ pub async fn deploy_template(
                 ))
             })?
     };
+    crate::tenancy::require_target_environment(&auth, &state.db, &environment_id, Action::Create)
+        .await?;
 
     // The policy of the project and the validation hold before the compose
     // exists, so a refused file leaves no row behind (CMP-021).
@@ -5258,6 +5290,8 @@ pub async fn import_compose(
         .ok_or_else(|| {
             ApiError::Internal(format!("no environment found for project {}", body.project_id))
         })?;
+    crate::tenancy::require_target_environment(&auth, &state.db, &environment_id, Action::Create)
+        .await?;
 
     // The policy of the project and the validation hold before the compose
     // exists, so a refused file leaves no row behind (CMP-021).
