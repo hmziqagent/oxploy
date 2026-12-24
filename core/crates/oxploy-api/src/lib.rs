@@ -33,6 +33,7 @@ pub mod openapi_typescript;
 pub mod pagination;
 pub mod routers;
 pub mod state;
+pub(crate) mod tenancy;
 pub mod terminal;
 pub mod terminal_sessions;
 pub mod ws;

@@ -15,6 +15,7 @@
 
 mod audit;
 mod request_metrics;
+pub(crate) mod tenancy;
 pub(crate) mod trusted_origins;
 pub mod ws_rate_limit;
 
