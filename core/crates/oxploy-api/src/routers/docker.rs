@@ -5,13 +5,14 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     body::Bytes,
     extract::{Path, Query, State},
     http::HeaderMap,
 };
-use oxploy_domain::groups::Capability;
+use oxploy_domain::groups::{Capability, CapabilityResource};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::docker::volume_files::{self, VolumeFile, VolumeFileError, VolumeListing};
 use oxploy_infra::process::ProcessExecutor;
@@ -188,6 +189,12 @@ pub async fn list_containers(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<DockerContainerSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    let whole_host = match tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await
+    {
+        Ok(()) => true,
+        Err(ApiError::Forbidden(_)) => false,
+        Err(error) => return Err(error),
+    };
 
     let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
     let result = ctx.docker().list_containers().await;
@@ -198,8 +205,47 @@ pub async fn list_containers(
     let params = query.pagination();
     let items: Vec<DockerContainerSummary> =
         containers.into_iter().map(DockerContainerSummary::from).collect();
+    let items = if whole_host { items } else { own_containers(&state, &auth, items).await? };
     let total = items.len();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+}
+
+async fn own_containers(
+    state: &AppState,
+    auth: &AuthUser,
+    items: Vec<DockerContainerSummary>,
+) -> Result<Vec<DockerContainerSummary>, ApiError> {
+    let owners = crate::ws::container_owners(&state.db).await.map_err(ApiError::from)?;
+    let mut own = Vec::new();
+    for item in items {
+        let Some(owner) = item.names.iter().find_map(|name| owners.owner_of(name)) else {
+            continue;
+        };
+        match crate::ws::require_owner_access(&state.db, auth, owner, Action::Read).await {
+            Ok(()) => own.push(item),
+            Err(ApiError::NotFound(_) | ApiError::Forbidden(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(own)
+}
+
+fn mask_container_env(auth: &AuthUser, json: &mut serde_json::Value) {
+    if auth.can_read_sensitive() {
+        return;
+    }
+    let Some(env) = json
+        .get_mut("Config")
+        .and_then(|c| c.get_mut("Env"))
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for entry in env.iter_mut() {
+        if let Some(line) = entry.as_str() {
+            *entry = serde_json::Value::String(oxploy_domain::permissions::mask_env_line(line));
+        }
+    }
 }
 
 /// Inspect a Docker container by ID.
@@ -220,7 +266,14 @@ pub async fn inspect_container(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    crate::ws::require_container_capability(&state.db, &auth, &id, Capability::Inspect).await?;
+    crate::ws::require_container_capability(
+        &state.db,
+        &auth,
+        &id,
+        server.server_id.as_deref(),
+        Capability::Inspect,
+    )
+    .await?;
 
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let result = ctx.docker().inspect_container(&id).await;
@@ -231,19 +284,7 @@ pub async fn inspect_container(
     let mut json = serde_json::to_value(&container)
         .map_err(|e| ApiError::Internal(format!("Failed to serialize container: {e}")))?;
 
-    // Mask container environment values for API tokens lacking `read:sensitive` (IAM-012).
-    if !auth.can_read_sensitive()
-        && let Some(env_arr) = json
-            .get_mut("Config")
-            .and_then(|c| c.get_mut("Env"))
-            .and_then(serde_json::Value::as_array_mut)
-    {
-        for entry in env_arr.iter_mut() {
-            if let Some(line) = entry.as_str() {
-                *entry = serde_json::Value::String(oxploy_domain::permissions::mask_env_line(line));
-            }
-        }
-    }
+    mask_container_env(&auth, &mut json);
 
     Ok(Json(json))
 }
@@ -266,6 +307,14 @@ pub async fn start_container(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    crate::ws::require_container_scope(
+        &state.db,
+        &auth,
+        &id,
+        server.server_id.as_deref(),
+        Action::Execute,
+    )
+    .await?;
 
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let result = ctx.docker().start_container_by_name(&id).await;
@@ -294,6 +343,14 @@ pub async fn stop_container(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    crate::ws::require_container_scope(
+        &state.db,
+        &auth,
+        &id,
+        server.server_id.as_deref(),
+        Action::Execute,
+    )
+    .await?;
 
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let result = ctx.docker().stop_container(&id, Some(30)).await;
@@ -322,6 +379,14 @@ pub async fn restart_container(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    crate::ws::require_container_scope(
+        &state.db,
+        &auth,
+        &id,
+        server.server_id.as_deref(),
+        Action::Execute,
+    )
+    .await?;
 
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let stop_res = ctx.docker().stop_container(&id, Some(10)).await;
@@ -357,6 +422,14 @@ pub async fn pause_container(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    crate::ws::require_container_scope(
+        &state.db,
+        &auth,
+        &id,
+        server.server_id.as_deref(),
+        Action::Execute,
+    )
+    .await?;
 
     switch_container(&state, server.server_id.as_deref(), &id, false).await?;
     tracing::info!(container_id = %id, "container paused");
@@ -383,6 +456,14 @@ pub async fn unpause_container(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    crate::ws::require_container_scope(
+        &state.db,
+        &auth,
+        &id,
+        server.server_id.as_deref(),
+        Action::Execute,
+    )
+    .await?;
 
     switch_container(&state, server.server_id.as_deref(), &id, true).await?;
     tracing::info!(container_id = %id, "container unpaused");
@@ -437,6 +518,7 @@ pub async fn list_images(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<DockerImageSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
 
     let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
     let result = ctx.docker().list_images().await;
@@ -466,6 +548,7 @@ pub async fn list_networks(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<DockerNetworkSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
 
     let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
     let result = ctx.docker().list_networks().await;
@@ -497,6 +580,7 @@ pub async fn list_volumes(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<DockerVolumeSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
 
     let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
     let result = ctx.docker().list_volumes().await;
@@ -530,6 +614,14 @@ pub async fn kill_container(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    crate::ws::require_container_scope(
+        &state.db,
+        &auth,
+        &id,
+        server.server_id.as_deref(),
+        Action::Execute,
+    )
+    .await?;
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let result = ctx.docker().stop_container(&id, Some(0)).await;
     ctx.close().await;
@@ -555,6 +647,14 @@ pub async fn remove_container(
     Query(params): Query<RemoveContainerParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    crate::ws::require_container_scope(
+        &state.db,
+        &auth,
+        &id,
+        params.server_id.as_deref(),
+        Action::Delete,
+    )
+    .await?;
     let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
     let result = ctx.docker().remove_container(&id, params.force).await;
     ctx.close().await;
@@ -590,12 +690,23 @@ pub async fn get_config(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::ws::require_container_capability(
+        &state.db,
+        &auth,
+        &id,
+        server.server_id.as_deref(),
+        Capability::Inspect,
+    )
+    .await?;
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let result = ctx.docker().inspect_container(&id).await;
     ctx.close().await;
     let inspect =
         result.map_err(|e| ApiError::Internal(format!("Failed to inspect container: {e}")))?;
-    Ok(Json(serde_json::to_value(&inspect).unwrap_or_default()))
+    let mut json = serde_json::to_value(&inspect)
+        .map_err(|e| ApiError::Internal(format!("Failed to serialize container: {e}")))?;
+    mask_container_env(&auth, &mut json);
+    Ok(Json(json))
 }
 
 /// Upload a file to a container via tar archive.
@@ -630,6 +741,14 @@ pub async fn upload_file_to_container(
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    crate::ws::require_container_capability(
+        &state.db,
+        &auth,
+        &id,
+        params.server_id.as_deref(),
+        Capability::Terminal,
+    )
+    .await?;
 
     let dest_path = params.path.clone().unwrap_or_else(|| "/tmp".to_string());
     if !is_upload_directory(&dest_path) {
@@ -734,6 +853,14 @@ pub async fn get_containers_by_app_name(
     Query(params): Query<ContainersByAppNameQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::ws::require_container_scope(
+        &state.db,
+        &auth,
+        &params.app_name,
+        params.server_id.as_deref(),
+        Action::Read,
+    )
+    .await?;
 
     let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
     let result = ctx.docker().list_containers().await;
@@ -766,6 +893,7 @@ pub async fn get_containers_by_app_label(
     Query(params): Query<ContainersByAppLabelQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     if params.label_key.is_empty() {
         return Err(ApiError::BadRequest("label_key is required".to_owned()));
     }
@@ -800,6 +928,14 @@ pub async fn get_stack_containers(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::ws::require_container_scope(
+        &state.db,
+        &auth,
+        &app_name,
+        server.server_id.as_deref(),
+        Action::Read,
+    )
+    .await?;
     containers_with_label(&state, server.server_id.as_deref(), COMPOSE_PROJECT_LABEL, &app_name)
         .await
 }
@@ -822,6 +958,14 @@ pub async fn get_service_containers(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::ws::require_container_scope(
+        &state.db,
+        &auth,
+        &app_name,
+        server.server_id.as_deref(),
+        Action::Read,
+    )
+    .await?;
     containers_with_label(&state, server.server_id.as_deref(), APP_NAME_LABEL, &app_name).await
 }
 
@@ -877,6 +1021,7 @@ pub async fn get_events(
     Query(params): Query<EventsParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
 
     let since = params.since.unwrap_or(300).min(3600);
     let limit = params.limit.unwrap_or(100).clamp(1, 500);
@@ -908,6 +1053,7 @@ pub async fn server_health(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
 
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let ping_ok = ctx.docker().ping().await.is_ok();
@@ -966,6 +1112,14 @@ pub async fn explore_container_list(
     Query(params): Query<UploadParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::ws::require_container_capability(
+        &state.db,
+        &auth,
+        &id,
+        params.server_id.as_deref(),
+        Capability::Terminal,
+    )
+    .await?;
     let path = params.path.unwrap_or_else(|| "/".to_string());
     let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
     let result =
@@ -999,6 +1153,14 @@ pub async fn explore_container_read(
     Query(params): Query<UploadParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::ws::require_container_capability(
+        &state.db,
+        &auth,
+        &id,
+        params.server_id.as_deref(),
+        Capability::Terminal,
+    )
+    .await?;
     let path = params.path.clone().unwrap_or_default();
     if path.is_empty() {
         return Err(ApiError::BadRequest("path query parameter is required".into()));
@@ -1051,6 +1213,14 @@ pub async fn explore_container_write(
     Json(body): Json<WriteFileRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    crate::ws::require_container_capability(
+        &state.db,
+        &auth,
+        &id,
+        params.server_id.as_deref(),
+        Capability::Terminal,
+    )
+    .await?;
     let path = params.path.clone().unwrap_or_default();
     if path.is_empty() {
         return Err(ApiError::BadRequest("path query parameter is required".into()));
@@ -1100,6 +1270,14 @@ pub async fn explore_container_delete(
     Query(params): Query<UploadParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    crate::ws::require_container_capability(
+        &state.db,
+        &auth,
+        &id,
+        params.server_id.as_deref(),
+        Capability::Terminal,
+    )
+    .await?;
     let path = params.path.clone().unwrap_or_default();
     if path.is_empty() {
         return Err(ApiError::BadRequest("path query parameter is required".into()));
@@ -1139,6 +1317,7 @@ pub async fn get_volume_config(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let result = ctx.docker().inspect_volume(&name).await;
     ctx.close().await;
@@ -1170,6 +1349,7 @@ pub async fn get_volume_size(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
 
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let stdout = if ctx.is_local() {
@@ -1247,6 +1427,7 @@ pub async fn delete_volume(
     Query(params): Query<RemoveVolumeParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
     let result = ctx.docker().remove_volume(&name).await;
     ctx.close().await;
@@ -1345,6 +1526,8 @@ pub async fn explore_volume_list(
     Query(params): Query<VolumeFileParams>,
 ) -> Result<Json<VolumeListing>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    auth.require_capability(CapabilityResource::Server, Capability::Terminal)?;
+    tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     let path = volume_path(&name, &params)?;
 
     let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
@@ -1371,6 +1554,8 @@ pub async fn explore_volume_read(
     Query(params): Query<VolumeFileParams>,
 ) -> Result<Json<VolumeFile>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    auth.require_capability(CapabilityResource::Server, Capability::Terminal)?;
+    tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     let path = volume_path(&name, &params)?;
 
     let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
@@ -1399,6 +1584,8 @@ pub async fn explore_volume_write(
     Json(body): Json<WriteVolumeFileRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    auth.require_capability(CapabilityResource::Server, Capability::Terminal)?;
+    tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     let path = volume_path(&name, &params)?;
     if path == "/" {
         return Err(ApiError::BadRequest(
@@ -1445,6 +1632,8 @@ pub async fn explore_volume_delete(
     Query(params): Query<VolumeFileParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    auth.require_capability(CapabilityResource::Server, Capability::Terminal)?;
+    tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     let path = volume_path(&name, &params)?;
     if params.confirm != Some(true) {
         return Err(super::field_validation_error(
@@ -1615,5 +1804,19 @@ mod tests {
         let serialized = serde_json::to_string(&original).unwrap();
         let deserialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
         assert_eq!(original, deserialized);
+    }
+}
+
+#[cfg(test)]
+mod env_mask_tests {
+    use super::mask_container_env;
+    use crate::extractors::AuthUser;
+
+    #[test]
+    fn a_token_without_read_sensitive_sees_no_environment_values() {
+        let auth = AuthUser::test_token("read");
+        let mut json = serde_json::json!({ "Config": { "Env": ["SECRET=hunter2"] } });
+        mask_container_env(&auth, &mut json);
+        assert!(!json.to_string().contains("hunter2"), "{json}");
     }
 }
