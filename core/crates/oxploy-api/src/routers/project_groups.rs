@@ -579,6 +579,17 @@ pub async fn replace_group_vars(
             is_literal: variable.literal.unwrap_or(false),
         });
     }
+    let current = env_var::variables(
+        &state.db,
+        state.encryption_key.as_deref().map(|bytes| bytes.as_slice()),
+        env_var::PROJECT_GROUP,
+        &id,
+        false,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
+    env_var::keep_masked(&mut inputs, &current);
     let stored = env_var::replace_all(
         &state.db,
         state.encryption_key.as_deref().map(|bytes| bytes.as_slice()),
