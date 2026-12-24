@@ -45,6 +45,11 @@
 | PLT-033 | The compose file of the second installer keeps the panel's data dir | O | ✅ | Verified 2026-12-14 in the panel-update-proof CI run (https://github.com/hmziqagent/oxploy/actions/runs/49393700551): the panel started from the compose file core/install.sh writes (image substituted with the signed fork image, mounts unchanged) carries the oxploy-config volume at /etc/oxploy, a marker file written there survives docker compose up -d --force-recreate oxploy, and remains after rollback and upgrade. Assertions: panel container mounts a volume at /etc/oxploy; data-dir marker survives container recreate. | — |
 | PLT-035 | AI custom-provider reads are organization-scoped | O | ✅ | `GET /ai/custom-providers` (`ensure_org_read_access` in `core/crates/oxploy-api/src/routers/ai.rs`) let any organization owner read every other organization’s provider names and endpoint URLs: the bypass was `AuthUser::is_admin()`, and owning an organization resolves to an admin-level member role there (`MemberRole::Owner` from the seeded owner membership), so an owner of one organization was instance-wide admin for this check. PLT-016 final-audit-3 claimed this fixed; `ai_custom_providers_read_is_org_scoped` reddened it again (a member owning org B and belonging to org C read org A’s internal provider URL with 200). Fix: `AuthContext::is_platform_admin` (`core/crates/oxploy-auth/src/rbac.rs`) is set from `user.role == "admin"` in `resolve_auth_context_from_db`, exposed as `AuthUser::is_platform_admin`, and is the only instance-wide bypass; everyone else must own or belong to the named organization, unknown ids included (403, existence not disclosed). Proven on real Postgres 2026-12-10 (branch `fix/behaviour-1210`): `cargo test -p oxploy-api --test ai_api_tests` 8/8. | — |
 | PLT-034 | Operations that declare no path parameter for a placeholder of their path, or declare one twice | O | ✅ | Verified 2026-12-11: openapi_path_parameter_tests::openapi_every_placeholder_has_one_path_parameter passes over all 1,471 operations - every {name} placeholder has exactly one path parameter of that name and no operation declares a parameter twice; Spectral (spectral:oas, --fail-severity error) exits 0. | — |
+| PLT-036 | Trust the host's CA store for outbound HTTPS | P | ❌ | Outbound clients use bundled web roots (`core/Cargo.toml:157`) | P16.S17 |
+| PLT-037 | The log cleanup schedule takes effect | O | ❌ | The cron is stored unvalidated (`core/crates/oxploy-api/src/routers/settings.rs:2627`) and no job reads it | P16.S17 |
+| PLT-038 | Page size zero and very large pages are handled | O | ❌ | The query extractor does not clamp (`core/crates/oxploy-api/src/pagination.rs:18`) on lists such as automation. Not reproduced | P16.S17 |
+| PLT-039 | The dependency audit passes for git2 | O | ❌ | Unconfirmed: git2 0.20.4 is locked and it is not known whether RUSTSEC-2026-0706 covers it | P16.S17 |
+| PLT-040 | Deploy and invitation tokens stay out of the logs | P | ❌ | The default filter traces request URIs that hold tokens (`core/crates/oxploy-cli/src/main.rs:262`, `core/crates/oxploy-api/src/lib.rs:109`) | P16.S17 |
 
 ## Steps
 
@@ -183,3 +188,11 @@
 - **Acceptance:** Every `{name}` of a path of the document has a path parameter of that name, no operation declares a parameter twice, and a linter accepts the document.
 - **Verify:** `cargo test -p oxploy-api openapi_`
 - **Size:** S
+
+### P16.S17 — Outbound trust and panel hygiene
+- **Features:** PLT-036, PLT-037, PLT-038, PLT-039, PLT-040
+- **Depends on:** —
+- **Do:** Load the host CA store beside the bundled roots. Validate the log cleanup cron and run it, or remove the setting. Clamp pagination in the type. Run `cargo deny` and update if it reports git2. Trace the matched route, not the URI.
+- **Acceptance:** Each case has a test or a recorded check, and no token appears in a captured request log.
+- **Verify:** `cargo test -p oxploy-api` for pagination and tracing, and `cargo deny check`
+- **Size:** M

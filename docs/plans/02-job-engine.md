@@ -45,6 +45,8 @@
 | JOB-031 | A dump of MySQL or MariaDB never gets its password, as `dump_mysql_compat` sets `MYSQL_PWD` for the `docker` process of the host, which `docker exec` does not pass on | O | ✅ | Verified 2026-12-14: `just e2e backup_engines` PASS (63 checks, CI https://github.com/hmziqagent/oxploy/actions/runs/49278153139) — backups of MySQL and MariaDB whose users have single-quote passwords (and a binary blob row) reach S3 without Access denied, no host or container command line shows the password or MYSQL_PWD during mysqldump/mariadb-dump, and the dumps restore cleanly (mariadb-dump binary fix in 05b9ac52) | — |
 | JOB-032 | A MongoDB restore puts its password on a command line inside `sh -c`, and a password holding a single quote breaks it | O | ✅ | Verified 2026-12-14: `just e2e backup_engines` PASS (63 checks, CI https://github.com/hmziqagent/oxploy/actions/runs/49278153139) — MongoDB restore with a single-quote password succeeds from an archive dump, ps never shows the password while mongorestore runs, and no /tmp/oxploy-mongo-*.yaml remains in the container after the passing restore or after a failing one (corrupted archive) | — |
 | JOB-033 | A dump of a MongoDB database runs with no user and no password, although the MongoDB that Oxploy deploys asks for them | O | ✅ | Verified 2026-12-14: `just e2e backup_engines` PASS (63 checks, CI https://github.com/hmziqagent/oxploy/actions/runs/49278153139) — backup of the Oxploy-deployed MongoDB (password holding a single quote) reaches S3 without "requires authentication", ps never shows the password while mongodump runs, no /tmp/oxploy-mongo-*.yaml remains, and the archive restores cleanly | — |
+| JOB-034 | Background job supervision and a degraded health status | P | ❌ | Missing: long-running tasks are bare spawns (`core/crates/oxploy-jobs/src/worker.rs:653`) and `core/crates/oxploy-api/src/routers/health.rs:28` always answers ok | P02.S23 |
+| JOB-035 | A panicking job handler does not take its queue worker down | O | ❌ | Handlers run inline in the worker task with no catch or respawn (`core/crates/oxploy-jobs/src/queue.rs:1458`). From reading code; not reproduced | P02.S23 |
 
 ## Steps
 
@@ -227,3 +229,12 @@
 - **Acceptance:** A backup of a MongoDB database that Oxploy deployed reaches S3, and it is not refused with "requires authentication".
 - **Verify:** `just e2e backup_engines`
 - **Size:** S
+
+### P02.S23 — Supervise background work
+- **Features:** JOB-034, JOB-035
+- **Depends on:** —
+- **Refs:** `ref/pier/crates/pier-core`
+- **Do:** Run each long-running task under a supervisor that restarts it with backoff. Turn a handler panic into a failed job and keep the worker. Report `degraded` and the failing part on `/health`, still with status 200.
+- **Acceptance:** A task that dies is restarted, a panicking handler fails only its job, and health names a crash-looping task.
+- **Verify:** `cargo test -p oxploy-jobs supervis` and a health API test
+- **Size:** M

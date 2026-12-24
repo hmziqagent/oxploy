@@ -19,11 +19,11 @@
 | IAM-005 | Organizations and teams | DC | ✅ | `core/crates/oxploy-api/src/routers/organization.rs` | — |
 | IAM-006 | Invitations | DC | ✅ | `POST /organizations/{id}/invitations`; tokens hashed at rest | — |
 | IAM-007 | Member roles and owner protection | DC | ✅ | `PATCH /organizations/{id}/members/{member_id}/role` | — |
-| IAM-008 | Permission checks on routes | DC | ✅ | `rbac_route_table_anonymous_gets_are_refused` + `rbac_scoped_member_matrix_and_cross_org_404` in `core/crates/oxploy-api/tests/identity_p14_tests.rs`: every OpenAPI GET refuses anonymous callers except the checked-in public allow-list, and owner/admin/member/scoped-member reads are matrix-tested on real Postgres (2026-12-12). | — |
-| IAM-009 | Resource-level member access | D | ✅ | Same matrix test: a scoped member sees only its project/environment (`GET /projects` filtered), cross-org and out-of-scope reads answer 404, and application deploy/stop/start lifecycle handlers now enforce `require_env_and_service_access` (they previously checked only the base permission) — `core/crates/oxploy-api/tests/identity_p14_tests.rs`, real Postgres 2026-12-12. | — |
+| IAM-008 | Permission checks on routes | DC | 🟡 | Reopened 2026-12-24: several handlers check the role only, see IAM-046, DBS-053 and BAK-033. Earlier evidence: `rbac_route_table_anonymous_gets_are_refused` + `rbac_scoped_member_matrix_and_cross_org_404` in `core/crates/oxploy-api/tests/identity_p14_tests.rs`: every OpenAPI GET refuses anonymous callers except the checked-in public allow-list, and owner/admin/member/scoped-member reads are matrix-tested on real Postgres (2026-12-12). | P14.S14 |
+| IAM-009 | Resource-level member access | D | 🟡 | Reopened 2026-12-24: resource scope is not applied to several routes, see IAM-046, DBS-053 and AIX-012. Earlier evidence: Same matrix test: a scoped member sees only its project/environment (`GET /projects` filtered), cross-org and out-of-scope reads answer 404, and application deploy/stop/start lifecycle handlers now enforce `require_env_and_service_access` (they previously checked only the base permission) — `core/crates/oxploy-api/tests/identity_p14_tests.rs`, real Postgres 2026-12-12. | P14.S14 |
 | IAM-010 | Custom roles | D | ✅ | `core/crates/oxploy-api/src/routers/custom_role.rs:243`; pending P00.S05 review | — |
 | IAM-011 | API keys with expiry | DC | ✅ | `core/crates/oxploy-api/src/routers/api_key.rs:25`; hashed, constant-time check | — |
-| IAM-012 | API token scopes | C | ✅ | `token_scopes_read_deploy_masking_and_owner_ceiling` in `core/crates/oxploy-api/tests/identity_s04_tests.rs`: read token 403 on writes, deploy token deploys (202) but env reads 403, env values masked without `read:sensitive` and unmasked with it, member root token still refused admin/project-create (owner ceiling), legacy key shows scopes `[root]` + warning. Real Postgres, 2026-12-12. | — |
+| IAM-012 | API token scopes | C | 🟡 | Reopened 2026-12-24: one Docker route returns values unmasked to a token without sensitive read (`core/crates/oxploy-api/src/routers/docker.rs:586`). Earlier evidence: `token_scopes_read_deploy_masking_and_owner_ceiling` in `core/crates/oxploy-api/tests/identity_s04_tests.rs`: read token 403 on writes, deploy token deploys (202) but env reads 403, env values masked without `read:sensitive` and unmasked with it, member root token still refused admin/project-create (owner ceiling), legacy key shows scopes `[root]` + warning. Real Postgres, 2026-12-12. | P11.S19 |
 | IAM-013 | Token expiry warning | C | ✅ | `token_scopes_expiry_warning_fires_once`: `POST /api-keys/check-expiry` warns a 30-day token expiring in 3 days once (atomic `expiration_warning_sent_at` claim) and the second sweep warns 0. Real Postgres, 2026-12-12. | — |
 | IAM-014 | OAuth: GitHub and Google | DC | ✅ | `core/crates/oxploy-api/src/routers/auth.rs:863` | — |
 | IAM-015 | OAuth: Azure, Authentik, Clerk, Zitadel, GitLab, Bitbucket, Discord, Infomaniak | C | ✅ | `oauth_all_ten_providers_sign_in_against_fake` in `core/crates/oxploy-api/tests/identity_s05_tests.rs`: all ten providers (incl. GitHub/Google from IAM-014) complete authorize->callback->session against a local fake provider; DB row stores `enc:` ciphertext with no plaintext secret; public provider list shows enabled ones. `oauth_unverified_email_does_not_link_to_existing_account`: unverified Google/GitHub emails answer 403 and link nothing. Real Postgres + fake HTTP, 2026-12-12. | — |
@@ -44,7 +44,7 @@
 | IAM-030 | Team delete and cleanup | C | ✅ | `account_lifecycle_organization_delete_preview_and_typed_confirm`: preview lists projects and `confirmation_text`; wrong `confirm_name` 422 removes nothing; correct name deletes the organization and its projects. Real Postgres, 2026-12-12. | — |
 | IAM-031 | Project and environment access tiers | C | ✅ | Same matrix test: member with `environment_access_tiers {e1: read}` gets env list filtered to e1, deploy in e1 answers 403 naming the tier, deploy in e2/p2 answers 404 — `identity_p14_tests.rs` on real Postgres, 2026-12-12. | — |
 | IAM-032 | User groups with permission assignment | K | ✅ | `rbac_matrix_groups_capabilities_and_removal_effect` in `core/crates/oxploy-api/tests/identity_s10_tests.rs`: `create_organization` seeds the `everyone` group (logs/inspect, no terminal), custom groups grant permissions/capabilities, and group-member removal holds on the next request. Real Postgres, 2026-12-12. | — |
-| IAM-033 | Per-resource capabilities: logs, inspect, terminal, attach, processes | K | ✅ | Same test: without `server.attach` pointing an application at a server answers 403 naming the capability; granting it via a group opens the gate on the next request and revoking closes it; `GET /capabilities` returns the valid matrix. Real Postgres, 2026-12-12. | — |
+| IAM-033 | Per-resource capabilities: logs, inspect, terminal, attach, processes | K | 🟡 | Reopened 2026-12-24: the same route and the explorers skip the capability check, see DCK-024. Earlier evidence: Same test: without `server.attach` pointing an application at a server answers 403 naming the capability; granting it via a group opens the gate on the next request and revoking closes it; `GET /capabilities` returns the valid matrix. Real Postgres, 2026-12-12. | P11.S19 |
 | IAM-034 | Service users with their own API keys | K | ✅ | `rbac_matrix_service_user_key_works_and_login_refused`: service user in a `project:read` group gets a working read key (200 on `/projects`, 403 on writes it was not granted) and `POST /auth/login` for it answers 401. Real Postgres, 2026-12-12. | — |
 | IAM-035 | Step-up confirmation for destructive actions | PT | ✅ | `step_up_blocks_delete_until_password_confirmed` in `core/crates/oxploy-api/tests/identity_s11_tests.rs` on real Postgres: with the toggle on, DELETE without a grant answers 403, wrong password grants nothing, `POST /auth/step-up` + `x-oxploy-step-up` lets the delete through (project verified gone). E2E scenario `step_up` registered in `oxploy-e2e` (CI evidence to follow in the step report). | — |
 | IAM-036 | CLI login through the browser | PT | ✅ | `cli_login_start_poll_approve_collect_once` on real Postgres: start -> pending poll -> browser approve -> key handed over once, second poll 400, deny path answers the poller 403; collected key authenticates. E2E scenario `cli_login` registered (CI evidence to follow). | — |
@@ -52,6 +52,17 @@
 | IAM-038 | Audit middleware wired and recording | O | ✅ | Found by the P14.S02 wire test: the audit layer sat INSIDE `nest("/api/v1", …)`, which strips the prefix before an inner layer sees the request, so its `path.starts_with("/api/v1/")` check (`middleware/audit.rs`) never matched and the layer had recorded nothing since the cloud-gated days (nothing exercised it). Fixed by applying it to the outer router in `app()` (`core/crates/oxploy-api/src/lib.rs`), where full paths are visible. Proven by `audit_layer_records_mutations_in_the_default_build` in `core/crates/oxploy-api/tests/no_cloud_gate_tests.rs`: a POST through `app()` lands a `create`/`Organization` row in `audit_log` on real Postgres (red before the fix). Round-2 honesty re-audit (2026-11-19): that test re-ran green in the `no_cloud_gate_tests` run (5/5, shared real Postgres), and the layer still sits on the outer router in `app()` (`core/crates/oxploy-api/src/lib.rs:108-111`), applied after `.nest("/api/v1", …)` so full paths are visible | — |
 | IAM-039 | The first admin is a member of an organization | D | ✅ | Matrix test: `create_organization` inserts the owner member row (`is_default`, role owner) seen in `GET /organizations/{id}/members` and `GET /organizations/mine` right after creation; S11 wire test proves the same for the first admin's Default Organization. Real Postgres, 2026-12-12. | — |
 | IAM-040 | The trusted origins are stored and never checked | O | ✅ | `trusted_origins_refuses_evil_origin_and_passes_own` + `trusted_origins_schema_has_instance_list_not_user_column` in `core/crates/oxploy-api/tests/identity_s12_tests.rs` through `oxploy_api::app`: evil-origin POST 403, panel-origin and origin-less pass, GET and SAML ACS not held, instance list settable by admins only, schema has `web_server_settings.trusted_origins` and no `user."trustedOrigins"`. Real Postgres, 2026-12-12. | — |
+| IAM-041 | Audit log with outcome, IP, auth method and changes | D | ❌ | Rows hold no IP, outcome, method or changes (`core/crates/oxploy-api/src/middleware/audit.rs:120`); refused requests are recorded like successful ones and failed sign-ins are not recorded | P14.S15 |
+| IAM-042 | Require a second factor for everybody or admins | T | ❌ | No such setting; OIDC, SAML and OAuth sign-ins never ask for one (`core/crates/oxploy-api/src/routers/sso.rs`) | P14.S17 |
+| IAM-043 | SSO identity binding, and admin sign-out everywhere | T | ❌ | No stored provider subject; `delete_sessions_for_user` has no caller in the API | P14.S13 |
+| IAM-044 | API keys limited to projects and services | D | ❌ | Keys carry capability scopes and no resource list | P14.S18 |
+| IAM-045 | SSO sign-in cannot take over an existing account | O | ❌ | The account is matched by email alone (`core/crates/oxploy-api/src/routers/sso.rs:972`) and provider management is not tied to the organization of the caller (`core/crates/oxploy-api/src/routers/sso.rs:238`) | P14.S13 |
+| IAM-046 | Create, duplicate and update routes check the organization and resource scope | O | ❌ | Role check only when creating or duplicating services, environments and projects (`core/crates/oxploy-api/src/routers/environment.rs:163`, `core/crates/oxploy-api/src/routers/project.rs:323`), on application updates (`core/crates/oxploy-api/src/routers/application.rs:2950`) and in compose policy, dependency and project group routes. Rollback and deployment routes not traced | P14.S14 |
+| IAM-047 | The audit log is limited to the organization of the reader | O | ❌ | List, get and export apply no organization filter (`core/crates/oxploy-api/src/routers/audit_log.rs:92`) and rows are stored without one | P14.S15 |
+| IAM-048 | The recorded client IP comes from a trusted proxy only | O | ❌ | `core/crates/oxploy-api/src/routers/admin.rs:101` takes the forwarded header from any peer | P14.S15 |
+| IAM-049 | Social sign-in state is bound to the browser | O | ❌ | The state is signed but tied to no cookie (`core/crates/oxploy-api/src/routers/auth.rs:1198`). From reading code | P14.S16 |
+| IAM-050 | Password change attempts are rate limited | O | ❌ | `/users/change-password` is outside the governed routes (`core/crates/oxploy-api/src/routers/mod.rs:441`) | P14.S16 |
+| IAM-051 | Changing an email handles duplicates and letter case | O | ❌ | The address is written as given (`core/crates/oxploy-api/src/routers/user.rs:360`); a taken one is a server error and case variants are distinct | P14.S16 |
 
 ## Steps
 
@@ -164,3 +175,50 @@
 - **Verify:** `cargo test -p oxploy-api trusted_origins_`
 - **Size:** S
 
+### P14.S13 — SSO identity binding and session control
+- **Features:** IAM-043, IAM-045
+- **Depends on:** —
+- **Do:** Bind an SSO identity to provider and subject, link an existing account only with a verified email in the provider domain and never by email alone for privileged accounts, and tie provider create and edit to the organization of the caller. Add sign-out everywhere and reset of the SSO link for administrators.
+- **Acceptance:** Tests against a fake provider show that an unbound identity cannot reach an existing account and that sign-out ends every session.
+- **Verify:** `cargo test -p oxploy-api sso`
+- **Size:** M
+
+### P14.S14 — Scope check on every route
+- **Features:** IAM-008, IAM-009, IAM-046
+- **Depends on:** —
+- **Do:** Audit every route that takes or lists an id and use the shared scope helpers. Extend the matrix test from reads to writes across organizations.
+- **Acceptance:** The matrix covers writes and fails for a route without a scope check.
+- **Verify:** `cargo test -p oxploy-api rbac`
+- **Size:** L
+
+### P14.S15 — Audit log that records outcome and context
+- **Features:** IAM-041, IAM-047, IAM-048
+- **Depends on:** —
+- **Do:** Store organization, IP, user agent, auth method, outcome, resource name and a redacted change list. Record failed sign-ins and credential changes. Filter reads by organization and take the client IP only from a trusted proxy.
+- **Acceptance:** A denied request reads as denied, and one organization sees none of the rows of another.
+- **Verify:** `cargo test -p oxploy-api audit`
+- **Size:** L
+
+### P14.S16 — Account hardening
+- **Features:** IAM-049, IAM-050, IAM-051
+- **Depends on:** —
+- **Do:** Tie the OAuth state to a cookie, put password change behind the auth rate limit, and normalise and check email addresses on change.
+- **Acceptance:** Each case has a test through the API.
+- **Verify:** `cargo test -p oxploy-api identity`
+- **Size:** S
+
+### P14.S17 — Required second factor
+- **Features:** IAM-042
+- **Depends on:** P14.S13
+- **Do:** Add an instance setting for everybody or administrators that covers password and single sign-on. It can be turned on only by an admin who has a factor, and the last factor cannot be removed while it is on.
+- **Acceptance:** A user without a factor can only enrol one.
+- **Verify:** `cargo test -p oxploy-api two_factor`
+- **Size:** M
+
+### P14.S18 — Resource limits on API keys
+- **Features:** IAM-044
+- **Depends on:** P14.S14
+- **Do:** Let a key name projects and services. It only narrows its owner.
+- **Acceptance:** A limited key gets 404 outside its list.
+- **Verify:** `cargo test -p oxploy-api api_key`
+- **Size:** M

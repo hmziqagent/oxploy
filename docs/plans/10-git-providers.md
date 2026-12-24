@@ -86,6 +86,9 @@
 | GIT-074 | The `repo_url` of a `gitlab`, `gitea` or `bitbucket` application or compose whose repository is a URL of its own is a link on its host made of that address | O | ✅ | Verified 2026-12-12: p10_git_providers_tests repo_url_of_own_repository on real Postgres: gitlab application and compose whose gitlab_repository is a URL of its own answer repo_url as that address (also via the shared repository where the host column is empty), and gitea and bitbucket sources answer their own-repository address the same way | — |
 | GIT-075 | The `repo_url` of a `github` application or compose whose `repository` is a URL of its own is a link on its GitHub made of that address | O | ✅ | Verified 2026-12-12: p10_git_providers_tests github_repo_url_of_own_repository on real Postgres: github application and compose whose repository is https://github.com/acme/api.git answer repo_url as that address (also with a gone account and no owner named), and a plain api repository answers https://github.com/acme/api as before | — |
 | GIT-076 | An account's GitLab/Gitea webhook deploys its application | O | ✅ | Verified 2026-12-12: p10_git_providers_tests gitlab_gitea_account_webhook on real Postgres (red first: signed account push answered 503 fail-closed): a GitLab push signed with the account OAuth secret and one signed with its access token deploy its application, a Gitea push HMAC-signed with the account client secret and one with its access token deploy, unsigned and wrongly signed pushes answer 401 with nothing queued, and a manual-secret push still deploys; full file 45 passed, clippy clean | — |
+| GIT-077 | Azure DevOps Git provider | D | ❌ | Missing: only a custom Git URL can reach Azure DevOps | P10.S62 |
+| GIT-078 | Attaching a Git connection to a service checks that the caller may use it | O | ❌ | `may_use` (`core/crates/oxploy-api/src/routers/git_provider.rs:419`) guards repository listing, not saving a source; the provider list is not limited to the organization | P10.S61 |
+| GIT-079 | A Bitbucket push of a tag or of several refs deploys the right branch | O | ❌ | Only the first change is read and its type is not checked (`core/crates/oxploy-providers/src/bitbucket.rs:512`) | P10.S61 |
 
 ## Steps
 
@@ -574,3 +577,20 @@
 - **Acceptance:** A signed GitLab and a signed Gitea push for an application whose source names an account are accepted and deploy, an unsigned one is refused, and the manual-secret path still works.
 - **Verify:** `cargo test -p oxploy-api gitlab_gitea_account_webhook`
 - **Size:** M
+
+### P10.S61 — Git connection access and Bitbucket push parsing
+- **Features:** GIT-078, GIT-079
+- **Depends on:** —
+- **Do:** Apply the use check wherever a connection is saved on an application or compose service and limit the list to the organization. Read every change of a push and treat only branch changes as branches.
+- **Acceptance:** A member cannot attach a private connection, and a tag push queues no branch deploy.
+- **Verify:** `cargo test -p oxploy-api git` and `cargo test -p oxploy-providers bitbucket`
+- **Size:** M
+
+### P10.S62 — Azure DevOps provider
+- **Features:** GIT-077
+- **Depends on:** P10.S61
+- **Refs:** `ref/dokploy/packages/server/src/services/azure-devops.ts`
+- **Do:** Connect an organization URL and a personal access token, test it, list repositories and branches, and handle push webhooks for applications and compose services.
+- **Acceptance:** A push to a fake Azure DevOps server deploys the chosen branch.
+- **Verify:** `cargo test -p oxploy-api azure_devops`
+- **Size:** L
