@@ -192,6 +192,19 @@ resolve_data_key_update() {
 # matter which base compose file is deployed (round-25 finding: a base file
 # without the ${OXPLOY_DATA_KEY} line silently ran unencrypted).
 
+# The certificate bundle of this host, which holds a private CA it was given:
+# the panel trusts it for its outbound HTTPS.
+host_ca_bundle() {
+    local file
+    for file in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+        if [ -f "$file" ]; then
+            printf '%s\n' "$file"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Generate the runtime key-injection override (merged via -f; interpolation
 # reads --env-file). Never written into the user's tree. (Template ends in
 # XXXXXX — BSD mktemp, e.g. macOS, rejects suffixes after it.)
@@ -205,6 +218,11 @@ services:
     environment:
       OXPLOY_DATA_KEY: ${OXPLOY_DATA_KEY:-}
 EOF
+    local bundle
+    if bundle=$(host_ca_bundle); then
+        printf '    volumes:\n      - %s:/etc/ssl/certs/ca-certificates.crt:ro\n' "$bundle" \
+            >> "$COMPOSE_KEY_OVERRIDE"
+    fi
     trap 'rm -f "${COMPOSE_KEY_OVERRIDE:-}"' EXIT
 }
 
@@ -390,6 +408,10 @@ recreate_oxploy_container() {
     run_env_args+=("--env" "DATABASE_URL=$DATABASE_URL" "--env" "OXPLOY_SECRET=$OXPLOY_SECRET")
     if [ -n "${OXPLOY_DATA_KEY:-}" ]; then
         run_env_args+=("--env" "OXPLOY_DATA_KEY=$OXPLOY_DATA_KEY")
+    fi
+    local bundle
+    if bundle=$(host_ca_bundle); then
+        run_env_args+=("--volume" "$bundle:/etc/ssl/certs/ca-certificates.crt:ro")
     fi
 
     info "Starting Oxploy (${OXPLOY_IMAGE})..."
