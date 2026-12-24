@@ -996,6 +996,7 @@ x-amz-date:{amz_date}
 
     let client = reqwest::Client::builder()
         .use_rustls_tls()
+        .timeout(EMAIL_SEND_TIMEOUT)
         .build()
         .map_err(|e| format!("ses client: {e}"))?;
     let resp = client
@@ -1021,6 +1022,8 @@ x-amz-date:{amz_date}
     }
     Ok("ses-ok".to_owned())
 }
+
+const EMAIL_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 async fn send_via_smtp(
     row: &app_service_settings::Model,
@@ -1054,8 +1057,10 @@ async fn send_via_smtp(
         vec![to.parse().map_err(|e| format!("invalid to: {e}"))?],
     )
     .map_err(|e| format!("envelope error: {e}"))?;
-    let response =
-        mailer.send_raw(&envelope, raw).await.map_err(|e| format!("smtp send failed: {e}"))?;
+    let response = tokio::time::timeout(EMAIL_SEND_TIMEOUT, mailer.send_raw(&envelope, raw))
+        .await
+        .map_err(|_| format!("smtp send did not finish within {} s", EMAIL_SEND_TIMEOUT.as_secs()))?
+        .map_err(|e| format!("smtp send failed: {e}"))?;
     let msg = response.message().next().unwrap_or("ok").to_owned();
     Ok(msg)
 }

@@ -25,6 +25,7 @@ use oxploy_infra::db::entities::{
     obs_dashboard, obs_request_log, obs_settings, otel_log, otel_metric, otel_span, project,
     revenue_event, session_replay, status_incident, status_page, traffic_rollup, uptime_monitor,
 };
+use oxploy_infra::outbound;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, QuerySelect,
     Set,
@@ -1574,6 +1575,8 @@ pub struct MonitorResponse {
     pub last_latency_ms: Option<i32>,
     /// How many checks failed in a row.
     pub consecutive_failures: i32,
+    /// Failed checks in a row that open an outage.
+    pub failure_threshold: i32,
     /// When it was last checked.
     pub last_checked_at: Option<String>,
     /// When it was made.
@@ -1603,6 +1606,7 @@ fn monitor_view(m: &uptime_monitor::Model) -> MonitorResponse {
         last_status_code: m.last_status_code,
         last_latency_ms: m.last_latency_ms,
         consecutive_failures: m.consecutive_failures,
+        failure_threshold: m.failure_threshold,
         last_checked_at: m.last_checked_at.map(ts),
         created_at: ts(m.created_at),
         updated_at: ts(m.updated_at),
@@ -1647,6 +1651,21 @@ pub struct CreateMonitorRequest {
     /// Seconds a check may take.
     #[serde(default = "ten")]
     pub timeout_secs: i32,
+    /// Failed checks in a row that open an outage, 1 to 10.
+    #[serde(default = "one")]
+    pub failure_threshold: i32,
+}
+
+fn one() -> i32 {
+    1
+}
+
+fn check_threshold(threshold: i32) -> Result<i32, ApiError> {
+    if (1..=10).contains(&threshold) {
+        Ok(threshold)
+    } else {
+        Err(refused("failure_threshold", "must be 1 to 10".to_owned()))
+    }
 }
 
 fn sixty() -> i32 {
@@ -1671,8 +1690,8 @@ pub async fn create_monitor(
     if name.is_empty() || name.chars().count() > 100 {
         return Err(refused("name", "must be 1 to 100 characters".to_owned()));
     }
-    if let Err(why) = obs::validate_outbound_url(&body.url) {
-        return Err(refused("url", why));
+    if let Err(why) = outbound::check_url(&body.url) {
+        return Err(refused("url", why.to_string()));
     }
     let method = body.method.clone().unwrap_or_else(|| "GET".to_owned()).to_ascii_uppercase();
     if !matches!(method.as_str(), "GET" | "HEAD") {
@@ -1695,6 +1714,7 @@ pub async fn create_monitor(
         last_status_code: Set(None),
         last_latency_ms: Set(None),
         consecutive_failures: Set(0),
+        failure_threshold: Set(check_threshold(body.failure_threshold)?),
         created_at: Set(at),
         updated_at: Set(at),
     }
@@ -1715,6 +1735,8 @@ pub struct UpdateMonitorRequest {
     pub enabled: Option<bool>,
     /// Seconds between checks.
     pub interval_secs: Option<i32>,
+    /// Failed checks in a row that open an outage, 1 to 10.
+    pub failure_threshold: Option<i32>,
 }
 
 async fn monitor_of(
@@ -1745,9 +1767,9 @@ pub async fn update_monitor(
     let settings = require_settings(&state, &proj).await?;
     let row = monitor_of(&state, &settings, &mid).await?;
     if let Some(url) = &body.url
-        && let Err(why) = obs::validate_outbound_url(url)
+        && let Err(why) = outbound::check_url(url)
     {
-        return Err(refused("url", why));
+        return Err(refused("url", why.to_string()));
     }
     let mut active: uptime_monitor::ActiveModel = row.into();
     if let Some(v) = body.name {
@@ -1761,6 +1783,9 @@ pub async fn update_monitor(
     }
     if let Some(v) = body.interval_secs {
         active.interval_secs = Set(v.max(10));
+    }
+    if let Some(v) = body.failure_threshold {
+        active.failure_threshold = Set(check_threshold(v)?);
     }
     active.updated_at = Set(now());
     let saved = active.update(&state.db).await?;
@@ -1811,6 +1836,7 @@ fn cron_view(c: &cron_monitor::Model) -> Value {
         "grace_secs": c.grace_secs, "enabled": c.enabled,
         "last_checkin_at": ts_opt(c.last_checkin_at),
         "last_status": c.last_status,
+        "severity": c.severity,
         "checkin_path": format!("/api/v1/ingest/{}/cron/{}", c.settings_id, c.slug),
         "created_at": ts(c.created_at), "updated_at": ts(c.updated_at),
     })
@@ -1847,6 +1873,13 @@ pub struct CreateCronMonitorRequest {
     /// Seconds of grace after the interval.
     #[serde(default)]
     pub grace_secs: i64,
+    /// The severity of the alarm a missed check-in opens: `info`, `warning` or `error`.
+    #[serde(default = "warning")]
+    pub severity: String,
+}
+
+fn warning() -> String {
+    "warning".to_owned()
 }
 
 /// `POST /projects/{id}/observability/cron-monitors`.
@@ -1866,6 +1899,9 @@ pub async fn create_cron_monitor(
     if body.expected_interval_secs < 1 {
         return Err(refused("expected_interval_secs", "must be at least 1".to_owned()));
     }
+    if !matches!(body.severity.as_str(), "info" | "warning" | "error") {
+        return Err(refused("severity", "must be info, warning or error".to_owned()));
+    }
     let at = now();
     let row = cron_monitor::ActiveModel {
         id: Set(new_id()),
@@ -1878,6 +1914,7 @@ pub async fn create_cron_monitor(
         enabled: Set(true),
         last_checkin_at: Set(None),
         last_status: Set("never".to_owned()),
+        severity: Set(body.severity),
         created_at: Set(at),
         updated_at: Set(at),
     }

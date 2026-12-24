@@ -17,6 +17,7 @@ pub mod error;
 pub mod export;
 pub mod git;
 pub mod gpu;
+pub mod outbound;
 pub mod process;
 pub mod s3;
 pub mod server;
