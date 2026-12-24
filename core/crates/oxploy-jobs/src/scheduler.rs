@@ -682,9 +682,10 @@ impl JobScheduler {
         let job = Job::new_async(crate::observability::TICK_CRON, move |_uuid, _l| {
             let db = db.clone();
             Box::pin(async move {
-                match crate::observability::tick(&db).await {
-                    Ok(_) => {}
-                    Err(e) => warn!(error = %e, "observability tick failed"),
+                let tick = crate::observability::tick(&db);
+                let ran = crate::supervision::guarded("uptime and cron monitors", tick).await;
+                if let Some(Err(e)) = ran {
+                    warn!(error = %e, "observability tick failed");
                 }
             })
         })
@@ -711,7 +712,10 @@ impl JobScheduler {
         let job = Job::new_async(crate::app_health::TICK_CRON, move |_uuid, _l| {
             let monitor = Arc::clone(&monitor);
             let db = db.clone();
-            Box::pin(async move { monitor.run_pass(&db).await })
+            Box::pin(async move {
+                let pass = monitor.run_pass(&db);
+                crate::supervision::guarded("application health monitor", pass).await;
+            })
         })
         .map_err(|e| {
             JobError::Other(format!("failed to build application health monitor cron: {e}"))

@@ -29,9 +29,11 @@
 //! does not print the payload.
 
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::FutureExt as _;
 use oxploy_domain::service_dependency::ServiceRef;
 use oxploy_infra::db::entities::enums::{DeploymentStatus, JobActor, JobKind, JobStatus};
 use oxploy_infra::db::entities::job;
@@ -1146,7 +1148,8 @@ pub async fn heartbeat(
 /// there is nothing left to keep alive.
 #[derive(Debug)]
 pub struct Heartbeat {
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: tokio::task::JoinHandle<()>,
+    stop: tokio::sync::oneshot::Sender<()>,
 }
 
 impl Heartbeat {
@@ -1162,10 +1165,17 @@ impl Heartbeat {
         let interval = if interval.is_zero() { HEARTBEAT_INTERVAL } else { interval };
         let job_id = job_id.to_owned();
         let worker_id = worker_id.to_owned();
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             let mut tick = tokio::time::interval(interval);
             loop {
-                tick.tick().await;
+                tokio::select! {
+                    biased;
+                    // Both arms are safe to drop; the write below is outside the select and
+                    // always finishes.
+                    _ = &mut stopped => break,
+                    _ = tick.tick() => {}
+                }
                 match heartbeat(&db, &job_id, &worker_id).await {
                     Ok(true) => {}
                     Ok(false) => {
@@ -1185,32 +1195,19 @@ impl Heartbeat {
                 }
             }
         });
-        Self { task: Some(task) }
+        Self { task, stop }
     }
 }
 
 impl Heartbeat {
-    /// Abort the task and wait until it has stopped.
+    /// Stop the refreshes and wait until the last write has ended.
     ///
-    /// Dropping aborts it too, but a write already in flight can land after
-    /// the drop returns; a caller that reads the row next (a test that proves
-    /// the refreshes stop) must wait for that write.
-    pub async fn stop(mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
-        }
-    }
-}
-
-impl Drop for Heartbeat {
-    fn drop(&mut self) {
-        // Cancelling between ticks or in the middle of a write is safe. The
-        // write only touches `heartbeat_at`, and its own condition makes it
-        // change nothing once the job is no longer held by this worker.
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+    /// Dropping stops them too, but a write already in flight can land after
+    /// the drop returns. The task is asked to stop, not aborted: an aborted
+    /// write still runs in the database, at a time nothing can wait for.
+    pub async fn stop(self) {
+        let _ = self.stop.send(());
+        let _ = self.task.await;
     }
 }
 
@@ -1455,8 +1452,18 @@ impl Worker {
             Arc::clone(&cancel),
             self.cancel_poll_interval,
         );
+        let run = AssertUnwindSafe(handler.run_with_cancel(&self.db, &claimed, &cancel))
+            .catch_unwind()
+            .map(|ran| {
+                ran.unwrap_or_else(|payload| {
+                    Err(JobError::Other(format!(
+                        "the job crashed: {}",
+                        crate::supervision::panic_text(payload.as_ref())
+                    )))
+                })
+            });
         let outcome = tokio::select! {
-            result = handler.run_with_cancel(&self.db, &claimed, &cancel) => Ok(result),
+            result = run => Ok(result),
             // Dropping the handler's future is what stops the job: the
             // processes it started through the scope die with the guards that
             // future drops, and the cleanup below removes its temp
@@ -2740,6 +2747,70 @@ mod tests {
         let last = stored(&db, &job.id).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(stored(&db, &job.id).await, last, "a dropped heartbeat kept refreshing");
+    }
+
+    #[tokio::test]
+    async fn queue_heartbeat_stop_waits_for_the_write_in_flight() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        claim(&db, WORKER_A).await.unwrap().expect("due");
+        let holder = db.begin().await.unwrap();
+        holder
+            .execute(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                r#"SELECT 1 FROM "job" WHERE "id" = $1 FOR UPDATE"#,
+                [job.id.clone().into()],
+            ))
+            .await
+            .unwrap();
+
+        let beat = Heartbeat::start(db.clone(), &job.id, WORKER_A, Duration::from_millis(10));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut stopping = Box::pin(beat.stop());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut stopping).await.is_err(),
+            "the heartbeat reported it had stopped while its write was still running"
+        );
+        holder.commit().await.unwrap();
+        stopping.await;
+
+        let last = stored(&db, &job.id).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(stored(&db, &job.id).await, last, "the heartbeat wrote after it stopped");
+    }
+
+    #[derive(Debug)]
+    struct Panics;
+
+    impl JobHandler for Panics {
+        async fn run(&self, _db: &DatabaseConnection, job: &job::Model) -> JobResult<JobOutput> {
+            assert_eq!(job.id, "", "the handler broke");
+            Ok(JobOutput::Null)
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_worker_fails_a_job_whose_handler_panics_and_keeps_running() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        let first = enqueue_one(&db).await;
+        let worker = Worker::new(db.clone(), WORKER_A);
+
+        let ended = worker.run_next(&Panics).await.unwrap().expect("due");
+
+        assert_eq!(ended.id, first.id);
+        assert_eq!(ended.status, JobStatus::Failed);
+        let reason = ended.error.unwrap_or_default();
+        assert!(reason.contains("the job crashed: "), "{reason}");
+        assert!(reason.contains("the handler broke"), "{reason}");
+        let second = enqueue_one(&db).await;
+        let next = worker.run_next(&Fails).await.unwrap().expect("due");
+        assert_eq!(next.id, second.id);
     }
 
     // ── the worker ────────────────────────────────────────────────────────

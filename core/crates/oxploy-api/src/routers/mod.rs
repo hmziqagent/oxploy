@@ -2516,55 +2516,59 @@ pub(crate) fn sql_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
+/// Remove a container, where one is there to remove.
+///
+/// # Errors
+///
+/// [`ApiError::Upstream`] when the daemon has the container and did not remove it.
+pub(crate) async fn remove_container_if_present(
+    docker: &oxploy_infra::docker::DockerClient,
+    name: &str,
+) -> Result<(), crate::error::ApiError> {
+    match docker.remove_container(name, true).await {
+        Ok(())
+        | Err(oxploy_infra::error::InfraError::Docker(
+            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+        )) => Ok(()),
+        Err(error) => {
+            tracing::warn!(container = %name, %error, "the container could not be removed");
+            Err(crate::error::ApiError::Upstream(format!(
+                "the container {name} could not be removed: {error}"
+            )))
+        }
+    }
+}
+
 /// Tear down a database-engine container by `app_name` on its owning server
 /// during DELETE (J-4 fix, run 6; P03.S03): resolves [`ServerContext`] for
 /// `server_id` and never falls back to local on remote resolution failure.
-/// Best-effort — a 404 means the engine was never deployed; other failures warn
-/// but do not block the row delete (mirrors the application delete teardown).
 ///
 /// The directory under `data_dir` that the deploy wrote the database's config file and init
 /// scripts to goes with the container (P07.S04), and the TLS listener of an engine that has one
 /// with it (P07.S22).
+///
+/// # Errors
+///
+/// [`ApiError::Upstream`] when the server cannot be reached or a container stays. The caller
+/// keeps the row then, so the delete can be asked for again.
 pub(crate) async fn remove_engine_container(
-    db: &sea_orm::DatabaseConnection,
+    state: &AppState,
     engine: oxploy_infra::databases::Engine,
     server_id: Option<&str>,
     app_name: &str,
     data_dir: &str,
-) {
-    let ctx = match oxploy_infra::server::ServerContext::resolve(db, server_id).await {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            tracing::warn!(
-                container = %app_name,
-                server_id = ?server_id,
-                error = %e,
-                "failed to resolve server context to remove engine container during delete (continuing)"
-            );
-            return;
-        }
-    };
+) -> Result<(), crate::error::ApiError> {
+    let ctx = state.resolve_server(server_id).await.map_err(|e| {
+        crate::error::ApiError::Upstream(format!(
+            "the server of the container {app_name} cannot be reached: {e}"
+        ))
+    })?;
     let mut gone = vec![app_name.to_owned()];
     if engine.tls_listener().is_some() {
         gone.push(oxploy_infra::databases::tls_listener_name(app_name));
     }
     for container in gone {
-        if let Err(e) = ctx.docker().remove_container(&container, true).await {
-            match e {
-                oxploy_infra::error::InfraError::Docker(
-                    bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
-                ) => {
-                    tracing::info!(container = %container, "container absent, nothing to remove");
-                }
-                other => {
-                    tracing::warn!(
-                        container = %container,
-                        error = %other,
-                        "failed to remove engine container during delete (continuing)"
-                    );
-                }
-            }
-        }
+        remove_container_if_present(ctx.docker(), &container).await?;
     }
     let files_dir = std::path::Path::new(data_dir).join("databases").join(app_name);
     if let Err(e) = ctx.remove_dir_all_if_exists(&files_dir).await {
@@ -2574,6 +2578,7 @@ pub(crate) async fn remove_engine_container(
             "failed to remove the files of a database during delete (continuing)"
         );
     }
+    Ok(())
 }
 
 /// J-22 fix (run 6): validate an app/compose name via
