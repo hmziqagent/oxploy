@@ -17,6 +17,7 @@
 #![deny(unsafe_code)]
 
 mod config;
+mod guest;
 mod push;
 mod sampler;
 mod spool;
