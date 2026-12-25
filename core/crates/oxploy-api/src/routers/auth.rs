@@ -1605,117 +1605,46 @@ mod oauth_tests {
     }
 }
 
-/// Send a password reset email using the first configured SMTP channel.
-///
-/// Looks up email notification configs from the DB and uses the first one
-/// to send a password reset link to the requesting user.
 async fn send_password_reset_email(
     state: &AppState,
     to: &str,
     reset_url: &str,
 ) -> Result<(), String> {
-    use oxploy_infra::db::entities::email_notification;
-    use sea_orm::EntityTrait;
-
-    let email_config = email_notification::Entity::find()
-        .one(&state.db)
-        .await
-        .map_err(|e| format!("db lookup: {e}"))?;
-
-    let Some(config) = email_config else {
-        tracing::info!("no email notification channel configured — skipping password reset email");
-        return Ok(());
-    };
-
-    let email_sender = oxploy_notifications::channels::EmailSender::new(
-        oxploy_notifications::channels::EmailConfig {
-            smtp_server: config.smtp_server,
-            smtp_port: u16::try_from(config.smtp_port)
-                .map_err(|_| "smtp port out of range 0-65535".to_string())?,
-            username: config.username,
-            // Sealed at rest (P15.S03); a row stored before reads as it is.
-            password: crate::crypto::decrypt_value(
-                state.encryption_key.as_deref(),
-                &config.password,
-            )
-            .map_err(|e| format!("email password: {e}"))?,
-            from_address: config.from_address,
-            to_addresses: vec![to.to_owned()],
+    crate::account_mail::send(
+        state,
+        crate::account_mail::AccountMail {
+            to,
+            title: "Password Reset Request",
+            body: format!(
+                "You requested a password reset. Click the link below to set a new password:\n\n{reset_url}\n\nIf you did not request this, ignore this email."
+            ),
+            severity: oxploy_notifications::types::Severity::Info,
+            url: Some(reset_url),
+            organization_id: None,
         },
     )
-    .map_err(|e| format!("email sender: {e}"))?;
-
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "Password Reset Request".into(),
-        body: format!(
-            "You requested a password reset. Click the link below to set a new password:\n\n{reset_url}\n\nIf you did not request this, ignore this email."
-        ),
-        severity: oxploy_notifications::types::Severity::Info,
-        url: Some(reset_url.to_owned()),
-        fields: std::collections::BTreeMap::new(),
-        ..Default::default()
-    };
-
-    use oxploy_notifications::channels::NotificationSender;
-    email_sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
-
-    tracing::info!(to = %to, "password reset email sent");
-    Ok(())
+    .await
 }
 
-/// Send an email verification link using the first configured SMTP channel.
 async fn send_verification_email_helper(
     state: &AppState,
     to: &str,
     verify_url: &str,
 ) -> Result<(), String> {
-    use oxploy_infra::db::entities::email_notification;
-    use sea_orm::EntityTrait;
-
-    let email_config = email_notification::Entity::find()
-        .one(&state.db)
-        .await
-        .map_err(|e| format!("db lookup: {e}"))?;
-
-    let Some(config) = email_config else {
-        tracing::info!("no email notification channel configured — skipping verification email");
-        return Ok(());
-    };
-
-    let email_sender = oxploy_notifications::channels::EmailSender::new(
-        oxploy_notifications::channels::EmailConfig {
-            smtp_server: config.smtp_server,
-            smtp_port: u16::try_from(config.smtp_port)
-                .map_err(|_| "smtp port out of range 0-65535".to_string())?,
-            username: config.username,
-            // Sealed at rest (P15.S03); a row stored before reads as it is.
-            password: crate::crypto::decrypt_value(
-                state.encryption_key.as_deref(),
-                &config.password,
-            )
-            .map_err(|e| format!("email password: {e}"))?,
-            from_address: config.from_address,
-            to_addresses: vec![to.to_owned()],
+    crate::account_mail::send(
+        state,
+        crate::account_mail::AccountMail {
+            to,
+            title: "Verify Your Email",
+            body: format!(
+                "Please verify your email address by clicking the link below:\n\n{verify_url}\n\nIf you did not create an account, ignore this email."
+            ),
+            severity: oxploy_notifications::types::Severity::Info,
+            url: Some(verify_url),
+            organization_id: None,
         },
     )
-    .map_err(|e| format!("email sender: {e}"))?;
-
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "Verify Your Email".into(),
-        body: format!(
-            "Please verify your email address by clicking the link below:\n\n{verify_url}\n\nIf you did not create an account, ignore this email."
-        ),
-        severity: oxploy_notifications::types::Severity::Info,
-        url: Some(verify_url.to_owned()),
-        fields: std::collections::BTreeMap::new(),
-        ..Default::default()
-    };
-
-    use oxploy_notifications::channels::NotificationSender;
-    email_sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
-
-    tracing::info!(to = %to, "verification email sent");
-    Ok(())
+    .await
 }
 
 #[cfg(test)]

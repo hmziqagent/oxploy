@@ -23,6 +23,7 @@
     clippy::manual_let_else,
 )]
 
+mod account_mail;
 mod agent_errors;
 mod app_teardown;
 mod audit;
