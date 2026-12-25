@@ -1072,13 +1072,16 @@ impl LocalStore {
     pub async fn put_object(&self, key: &str, data: &[u8]) -> Result<(), S3Error> {
         let path = self.object_path(key)?;
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
+            crate::private_fs::create_dir_all(parent)
                 .map_err(|e| S3Error::BodyReadError(format!("local object {key}: {e}")))?;
         }
-        tokio::fs::write(&path, data)
-            .await
-            .map_err(|e| S3Error::BodyReadError(format!("local object {key}: {e}")))
+        let written = async {
+            use tokio::io::AsyncWriteExt as _;
+            let mut file = tokio::fs::File::from_std(crate::private_fs::create_file(&path)?);
+            file.write_all(data).await?;
+            file.flush().await
+        };
+        written.await.map_err(|e| S3Error::BodyReadError(format!("local object {key}: {e}")))
     }
 
     /// Begin streaming one object in; the file is made on the first chunk.
@@ -1267,13 +1270,12 @@ impl LocalUploader {
         }
         let path = self.store.object_path(&self.key)?;
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
+            crate::private_fs::create_dir_all(parent)
                 .map_err(|e| S3Error::BodyReadError(format!("local object {}: {e}", self.key)))?;
         }
         let tmp = path.with_extension(format!("part{}", std::process::id()));
-        let file = tokio::fs::File::create(&tmp)
-            .await
+        let file = crate::private_fs::create_file(&tmp)
+            .map(tokio::fs::File::from_std)
             .map_err(|e| S3Error::BodyReadError(format!("local object {}: {e}", self.key)))?;
         self.tmp_path = Some(tmp);
         self.file = Some(file);
