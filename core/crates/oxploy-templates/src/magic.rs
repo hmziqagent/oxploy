@@ -657,6 +657,15 @@ fn host_for(name: &str, ctx: &MagicContext<'_>) -> String {
     }
 }
 
+pub(crate) fn is_generated_host(name: &str, app_name: &str, host: &str) -> bool {
+    let marked = host_for(name, &MagicContext { app_name, server_ip: " " });
+    marked.split_once(' ').is_some_and(|(before, after)| {
+        host.strip_prefix(before)
+            .and_then(|rest| rest.strip_suffix(after))
+            .is_some_and(|address| !address.is_empty() && !address.contains('.'))
+    })
+}
+
 /// Make the value a variable asks for.
 fn generate(kind: MagicKind) -> String {
     let random = |length: usize| -> String {

@@ -1,9 +1,10 @@
 //! The values of `SERVICE_URL_*` and `SERVICE_FQDN_*` as the domains of the
 //! compose have them now.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::BuildHasher;
 
-use crate::magic::{MagicScan, MagicVariable};
+use crate::magic::{MagicResolution, MagicScan, MagicVariable, is_generated_host};
 
 /// An enabled domain of a compose.
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +23,61 @@ pub struct DomainRow<'a> {
     pub is_primary: bool,
     /// Its place among the domains of the compose.
     pub key: i32,
+}
+
+/// The variables of \`scan\` to write so that they follow the domains: those
+/// that are missing and those Oxploy wrote and nobody changed since.
+/// \`written\` holds the value Oxploy wrote last for each variable.
+#[must_use]
+pub fn reconcile<S: BuildHasher>(
+    scan: &MagicScan,
+    rows: &[DomainRow<'_>],
+    app_name: &str,
+    existing: &HashMap<String, String, S>,
+    written: &mut BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let generated = |key: &str, value: &str| {
+        let rest = if key.starts_with("SERVICE_URL_") {
+            let Some(rest) = value.strip_prefix("http://") else { return false };
+            rest
+        } else {
+            value
+        };
+        let host = rest.split(['/', ':']).next().unwrap_or_default();
+        scan.variables
+            .iter()
+            .filter_map(|variable| variable.name.as_deref())
+            .any(|name| is_generated_host(name, app_name, host))
+    };
+    let mut moved = BTreeMap::new();
+    for (key, value) in follow(scan, rows) {
+        match existing.get(&key) {
+            Some(stored) if *stored != value => {
+                let untouched = written
+                    .get(&key)
+                    .map_or_else(|| generated(&key, stored), |last| last == stored);
+                if !untouched {
+                    continue;
+                }
+                moved.insert(key.clone(), value.clone());
+            }
+            Some(_) => {}
+            None => {
+                moved.insert(key.clone(), value.clone());
+            }
+        }
+        written.insert(key, value);
+    }
+    moved
+}
+
+/// Record the host and URL values that \`resolution\` made.
+pub fn record_generated(resolution: &MagicResolution, written: &mut BTreeMap<String, String>) {
+    for row in resolution.env.iter().filter(|row| row.generated) {
+        if row.key.starts_with("SERVICE_URL_") || row.key.starts_with("SERVICE_FQDN_") {
+            written.insert(row.key.clone(), row.value.clone());
+        }
+    }
 }
 
 /// The value of every host and URL variable of `scan` that a domain answers for.

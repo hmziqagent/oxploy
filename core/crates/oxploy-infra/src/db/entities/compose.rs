@@ -17,6 +17,7 @@ pub struct Model {
     pub app_name: String,
     pub description: Option<String>,
     pub env: Option<String>,
+    pub magic_values: Option<Json>,
     pub compose_file: String,
     pub refresh_token: Option<String>,
     pub source_type: SourceTypeCompose,
