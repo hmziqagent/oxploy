@@ -5,6 +5,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -120,12 +121,20 @@ pub(crate) enum CodeExchange {
 /// does not, for another may be the one whose application issued the code.
 pub(crate) async fn exchange_code(
     db: &sea_orm::DatabaseConnection,
+    auth: &AuthUser,
     key: SecretKey<'_>,
     host: TokenHost,
     code: &str,
     redirect_uri: &str,
 ) -> Result<CodeExchange, ApiError> {
-    let accounts = git_token::oauth_accounts(db, host).await.map_err(token_error)?;
+    let mut accounts = Vec::new();
+    for account_id in git_token::oauth_accounts(db, host).await.map_err(token_error)? {
+        match require_account_use(db, auth, provider_type_of(host), Some(&account_id)).await {
+            Ok(()) => accounts.push(account_id),
+            Err(ApiError::NotFound(_) | ApiError::Forbidden(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
     let mut refused = String::new();
     for account_id in &accounts {
         match git_token::exchange_code(db, key, host, account_id, code, redirect_uri).await {
@@ -171,13 +180,19 @@ pub async fn list_git_providers(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<GitProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::git_provider::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<GitProviderResponse> =
-        result.data.into_iter().map(GitProviderResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let organization_id = caller_organization(&state.db, &auth).await;
+    let mine: Vec<GitProviderResponse> =
+        oxploy_infra::db::services::infra::find_all_git_providers(&state.db)
+            .await?
+            .into_iter()
+            .filter(|p| {
+                p.organization_id == organization_id
+                    && auth.can_access_git_provider(&p.git_provider_id)
+            })
+            .map(GitProviderResponse::from)
+            .collect();
+    let total = mine.len();
+    Ok(Json(PaginatedResponse::from_slice(mine, &params, total)))
 }
 
 /// Request body for creating a git provider.
@@ -221,11 +236,14 @@ pub async fn create_git_provider(
         _ => GitProviderType::Github,
     };
 
+    let organization_id =
+        tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
+
     let provider = oxploy_infra::db::services::infra::create_git_provider(
         &state.db,
         body.name,
         provider_type,
-        body.organization_id,
+        organization_id,
         body.user_id,
     )
     .await?;
@@ -351,9 +369,7 @@ pub async fn get_git_provider(
     Path(id): Path<String>,
 ) -> Result<Json<GitProviderResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    let provider = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("git provider {id} not found")))?;
+    let provider = load_provider(&state.db, &auth, &id).await?;
     Ok(Json(GitProviderResponse::from(provider)))
 }
 
@@ -418,9 +434,56 @@ pub(crate) async fn caller_organization(
 /// organization is never usable.
 pub(crate) fn may_use(auth: &AuthUser, provider: &GitProviderModel, organization_id: &str) -> bool {
     provider.organization_id == organization_id
+        && auth.can_access_git_provider(&provider.git_provider_id)
         && (auth.is_admin()
             || provider.user_id == auth.user_id()
             || provider.shared_with_organization)
+}
+
+pub(crate) const fn provider_type_of(host: TokenHost) -> GitProviderType {
+    match host {
+        TokenHost::Gitlab => GitProviderType::Gitlab,
+        TokenHost::Gitea => GitProviderType::Gitea,
+    }
+}
+
+async fn provider_of_account(
+    db: &sea_orm::DatabaseConnection,
+    host: GitProviderType,
+    account_id: &str,
+) -> Result<Option<String>, ApiError> {
+    use oxploy_infra::db::entities::{bitbucket, gitea, github, gitlab};
+    use sea_orm::EntityTrait;
+    let id = account_id.to_owned();
+    Ok(match host {
+        GitProviderType::Github => {
+            github::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
+        }
+        GitProviderType::Gitlab => {
+            gitlab::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
+        }
+        GitProviderType::Bitbucket => {
+            bitbucket::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
+        }
+        GitProviderType::Gitea => {
+            gitea::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
+        }
+    })
+}
+
+pub(crate) async fn require_account_use(
+    db: &sea_orm::DatabaseConnection,
+    auth: &AuthUser,
+    host: GitProviderType,
+    account_id: Option<&str>,
+) -> Result<(), ApiError> {
+    let Some(account_id) = account_id.filter(|id| !id.is_empty()) else {
+        return Ok(());
+    };
+    match provider_of_account(db, host, account_id).await? {
+        Some(provider_id) => provider_for_use(db, auth, &provider_id).await.map(|_| ()),
+        None => Ok(()),
+    }
 }
 
 /// A git provider by id, as the caller may know it.

@@ -2066,6 +2066,12 @@ pub async fn create_application(
     Json(body): Json<CreateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.build_server_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.registry_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.build_registry_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.rollback_registry_id.as_deref())
+        .await?;
     super::require_attach_to_server(&auth, body.server_id.as_deref(), None)?;
     body.validate()?;
     // J-22 (run 6): the name doubles as `app_name` and later becomes a
@@ -2258,6 +2264,8 @@ pub async fn create_application(
             })?
     };
 
+    crate::tenancy::require_target_environment(&auth, &state.db, &environment_id, Action::Create)
+        .await?;
     let app = oxploy_infra::db::services::core::create_application(
         &state.db,
         body.name.clone(),
@@ -2957,6 +2965,16 @@ pub async fn update_application(
     Json(body): Json<UpdateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.build_server_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.registry_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.build_registry_id.as_deref()).await?;
+    crate::tenancy::require_registry(
+        &auth,
+        &state.db,
+        body.rollback_registry_id.as_ref().and_then(Option::as_deref),
+    )
+    .await?;
     body.validate()?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -5380,6 +5398,13 @@ pub async fn save_github_provider(
     Json(body): Json<SaveGithubProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Github,
+        body.github_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -5452,6 +5477,13 @@ pub async fn save_gitlab_provider(
     Json(body): Json<SaveGitlabProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Gitlab,
+        body.gitlab_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -5522,6 +5554,13 @@ pub async fn save_bitbucket_provider(
     Json(body): Json<SaveBitbucketProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Bitbucket,
+        body.bitbucket_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -5593,6 +5632,13 @@ pub async fn save_gitea_provider(
     Json(body): Json<SaveGiteaProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Gitea,
+        body.gitea_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -5716,6 +5762,12 @@ pub async fn save_git_provider(
     Json(body): Json<SaveGitProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    if let Some(key_id) = body.custom_git_ssh_key_id.as_deref().filter(|id| !id.is_empty())
+        && let Some(key) =
+            oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, key_id).await?
+    {
+        crate::tenancy::require_org(&auth, Some(&key.organization_id), "ssh key")?;
+    }
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -6451,6 +6503,14 @@ pub async fn deploy_nginx_quickstart(
 ) -> Result<Json<NginxQuickstartResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
+    crate::tenancy::require_target_environment(
+        &auth,
+        &state.db,
+        &body.environment_id,
+        Action::Create,
+    )
+    .await?;
 
     // Unique-ish app name suffix (upstream uses nanoid(6)).
     let suffix: String =
@@ -6553,30 +6613,37 @@ pub async fn search(
     let page = params.page.max(0) as u64;
     let per_page = params.per_page.clamp(1, 100) as u64;
 
-    if query.is_empty() {
-        let result = oxploy_infra::db::services::infra::paginate::<
-            oxploy_infra::db::entities::application::Entity,
-        >(&state.db, page, per_page)
-        .await?;
-        let items = with_application_servers(&state.db, result.data).await?;
-        let pagination =
-            PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
-        return Ok(Json(PaginatedResponse::new(items, &pagination, result.total as usize)));
-    }
-
-    let (items, total) = oxploy_infra::db::services::core::search_applications(
-        &state.db,
-        query,
-        params.project_id.as_deref(),
-        params.environment_id.as_deref(),
-        page,
-        per_page,
-    )
-    .await?;
-
-    let responses = with_application_servers(&state.db, items).await?;
+    let allowed_envs = auth.allowed_environment_ids(&state.db).await?;
+    let found = if query.is_empty() {
+        oxploy_infra::db::entities::application::Entity::find().all(&state.db).await?
+    } else {
+        oxploy_infra::db::services::core::search_applications(
+            &state.db,
+            query,
+            params.project_id.as_deref(),
+            params.environment_id.as_deref(),
+            0,
+            u64::from(u32::MAX),
+        )
+        .await?
+        .0
+    };
+    let visible: Vec<_> = found
+        .into_iter()
+        .filter(|a| {
+            allowed_envs.as_ref().is_none_or(|set| set.contains(&a.environment_id))
+                && auth.can_access_service(&a.application_id)
+        })
+        .collect();
+    let total = visible.len();
     let pagination = PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
-    Ok(Json(PaginatedResponse::new(responses, &pagination, total as usize)))
+    let shown = visible
+        .into_iter()
+        .skip(pagination.per_page * (pagination.page - 1))
+        .take(pagination.per_page)
+        .collect();
+    let items = with_application_servers(&state.db, shown).await?;
+    Ok(Json(PaginatedResponse::new(items, &pagination, total)))
 }
 
 /// Query parameters for reading application logs.
@@ -6745,6 +6812,7 @@ pub async fn add_server(
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
     let requested = body.server_id.trim();
+    crate::tenancy::require_named_server(&auth, &state.db, Some(requested)).await?;
     if oxploy_infra::server::is_local_server_id(Some(requested)) {
         return Err(super::field_validation_error(
             "server_id",
@@ -6827,6 +6895,13 @@ pub async fn move_application(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    crate::tenancy::require_target_environment(
+        &auth,
+        &state.db,
+        &body.target_environment_id,
+        Action::Create,
+    )
+    .await?;
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     active.environment_id = Set(body.target_environment_id);
 

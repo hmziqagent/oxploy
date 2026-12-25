@@ -17,7 +17,7 @@ use chrono::Utc;
 use sea_orm::{ActiveModelTrait, Set};
 use ulid::Ulid;
 
-use crate::extractors::MaybeAuthUser;
+use crate::extractors::{AuthUser, MaybeAuthUser};
 use crate::state::AppState;
 use oxploy_infra::db::entities::audit_log;
 
@@ -101,6 +101,7 @@ pub async fn audit_middleware_with_state(
     }
 
     // Extract user info for the audit entry.
+    let organization_id = maybe_auth.as_ref().and_then(AuthUser::organization_id);
     let (user_id, user_email, user_role) = match &maybe_auth {
         Some(auth) => {
             let role = match auth.member_role() {
@@ -125,7 +126,7 @@ pub async fn audit_middleware_with_state(
     // Build the audit log entry.
     let entry = audit_log::ActiveModel {
         id: Set(Ulid::new().to_string()),
-        organization_id: Set(None),
+        organization_id: Set(organization_id),
         user_id: Set(user_id),
         user_email: Set(user_email),
         user_role: Set(user_role),

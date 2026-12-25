@@ -28,6 +28,7 @@ use tracing::instrument;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use crate::tenancy;
 
 fn now() -> chrono::NaiveDateTime {
     chrono::Utc::now().naive_utc()
@@ -334,6 +335,7 @@ pub async fn add_member(
     Json(body): Json<AddMemberRequest>,
 ) -> Result<Json<ProjectGroupMemberResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Project)?;
+    tenancy::require_application(&auth, &state.db, &body.application_id, Action::Update).await?;
     let group = load_group(&state, &id).await?;
     let app = application::Entity::find_by_id(body.application_id.clone())
         .one(&state.db)
@@ -415,6 +417,7 @@ pub async fn remove_member(
     axum::extract::Path((id, application_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Project)?;
+    tenancy::require_application(&auth, &state.db, &application_id, Action::Update).await?;
     let _ = load_group(&state, &id).await?;
     let _ = project_group_member::Entity::delete_many()
         .filter(project_group_member::Column::GroupId.eq(id))
@@ -447,10 +450,13 @@ pub async fn list_members(
         .all(&state.db)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let allowed = auth.allowed_environment_ids(&state.db).await?;
     let mut out = Vec::new();
     for member in members {
         if let Ok(Some(app)) =
             application::Entity::find_by_id(member.application_id.clone()).one(&state.db).await
+            && allowed.as_ref().is_none_or(|set| set.contains(&app.environment_id))
+            && auth.can_access_service(&app.application_id)
         {
             out.push(ProjectGroupMemberResponse {
                 application_id: app.application_id,

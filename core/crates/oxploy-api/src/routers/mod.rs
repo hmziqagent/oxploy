@@ -257,12 +257,18 @@ fn database_import_routes(state: &AppState) -> Router<AppState> {
 
 /// Build the `/api/v1` router with all resource groups.
 pub fn build_api_v1(state: &AppState) -> Router<AppState> {
-    build_api_v1_inner(state, true)
+    build_api_v1_inner(state, true).route_layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        crate::middleware::tenancy::tenancy_guard,
+    ))
 }
 
 /// Build the `/api/v1` router without rate limiting (for unit tests).
 pub fn build_api_v1_no_rate_limit(state: &AppState) -> Router<AppState> {
-    build_api_v1_inner(state, false)
+    build_api_v1_inner(state, false).route_layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        crate::middleware::tenancy::tenancy_guard,
+    ))
 }
 
 /// Health/liveness probes with a lenient per-IP rate limit (J-37).

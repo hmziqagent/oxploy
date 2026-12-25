@@ -146,6 +146,7 @@ mod m20261225_000010_create_volume_backup_execution;
 mod m20261225_000020_add_monitor_threshold_and_severity;
 mod m20261225_000030_log_cleanup_off_until_chosen;
 mod m20261225_000040_add_preview_sources;
+mod m20261225_000055_adopt_default_organization_rows;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -293,6 +294,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000020_add_monitor_threshold_and_severity::Migration),
             Box::new(m20261225_000030_log_cleanup_off_until_chosen::Migration),
             Box::new(m20261225_000040_add_preview_sources::Migration),
+            Box::new(m20261225_000055_adopt_default_organization_rows::Migration),
         ]
     }
 }

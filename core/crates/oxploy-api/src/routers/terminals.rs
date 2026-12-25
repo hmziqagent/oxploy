@@ -245,9 +245,22 @@ pub async fn list_terminals(
                 .to_owned(),
         ));
     }
-    let views = state
-        .terminals
-        .list()
+    let mut in_scope = Vec::new();
+    for session in state.terminals.list() {
+        let reachable = crate::ws::require_target_capability(
+            &state.db,
+            &auth,
+            session.target(),
+            Capability::Terminal,
+        )
+        .await;
+        match reachable {
+            Ok(()) => in_scope.push(session),
+            Err(ApiError::NotFound(_) | ApiError::Forbidden(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let views = in_scope
         .into_iter()
         .filter(|session| match session.target() {
             Target::Server { .. } => may_servers,

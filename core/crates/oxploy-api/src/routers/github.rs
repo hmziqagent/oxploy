@@ -83,24 +83,27 @@ pub async fn list_github_installations(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<GithubProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::git_provider::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<GithubProviderResponse> = result
-        .data
-        .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github)
-        })
-        .map(|p| GithubProviderResponse {
-            id: p.git_provider_id,
-            name: p.name,
-            provider_type: format!("{:?}", p.provider_type).to_lowercase(),
-            created_at: p.created_at,
-        })
-        .collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let organization_id = git_provider::caller_organization(&state.db, &auth).await;
+    let items: Vec<GithubProviderResponse> =
+        oxploy_infra::db::services::infra::find_all_git_providers(&state.db)
+            .await?
+            .into_iter()
+            .filter(|p| git_provider::may_use(&auth, p, &organization_id))
+            .filter(|p| {
+                matches!(
+                    p.provider_type,
+                    oxploy_infra::db::entities::enums::GitProviderType::Github
+                )
+            })
+            .map(|p| GithubProviderResponse {
+                id: p.git_provider_id,
+                name: p.name,
+                provider_type: format!("{:?}", p.provider_type).to_lowercase(),
+                created_at: p.created_at,
+            })
+            .collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for a GitHub webhook payload.
@@ -1318,6 +1321,11 @@ pub async fn list_repositories(
 
     let mut all_repos = Vec::new();
     for p in &providers {
+        match git_provider::provider_for_use(&state.db, &auth, &p.git_provider_id).await {
+            Ok(_) => {}
+            Err(ApiError::NotFound(_) | ApiError::Forbidden(_)) => continue,
+            Err(error) => return Err(error),
+        }
         let Ok(client) = installation_client(state.encryption_key.as_deref(), p) else {
             continue;
         };

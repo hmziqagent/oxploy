@@ -230,6 +230,12 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               reads for an ngrok connector, or a stand-in in tests (delivery router)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_AI_PR_ENDPOINT",
+                default: "unset (the pull request is only recorded)",
+                description: "Address AI workflow runs post a pull request to (state.rs; \
+                              ai_agents router)",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_SES_API_BASE",
                 default: "unset (AWS regional SES endpoint)",
                 description: "Base URL of the SES v2 API for sending transactional email, or \

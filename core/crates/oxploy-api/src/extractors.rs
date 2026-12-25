@@ -38,6 +38,24 @@ pub struct AuthUser {
 }
 
 impl AuthUser {
+    #[cfg(test)]
+    pub(crate) fn test_token(scope: &str) -> Self {
+        Self {
+            ctx: AuthContext {
+                user_id: oxploy_domain::id::UserId::new(),
+                organization_id: None,
+                member_role: MemberRole::Owner,
+                permissions: oxploy_domain::permissions::PermissionSet::new(),
+                is_api_key: true,
+                resource_access: None,
+                token_scopes: TokenScopes::parse_json(&serde_json::json!([scope])).ok(),
+                owner_permissions: None,
+                capabilities: oxploy_domain::groups::CapabilitySet::new(),
+                is_platform_admin: false,
+            },
+        }
+    }
+
     /// The authenticated user's ID.
     pub fn user_id(&self) -> String {
         self.ctx.user_id.to_string()

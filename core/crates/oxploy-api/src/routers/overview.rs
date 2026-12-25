@@ -18,6 +18,7 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Query, State},
@@ -66,6 +67,11 @@ pub async fn overview(
     use oxploy_infra::db::entities::{application, backup, compose, deployment, domain, server};
 
     let db = &state.db;
+
+    let visible = Visibility::load(&auth, db).await?;
+    if !visible.is_everything() {
+        return Ok(Json(scoped_totals(db, &visible).await?));
+    }
 
     let applications = application::Entity::find()
         .count(db)
@@ -276,6 +282,105 @@ struct ServiceRow {
     environment_id: String,
 }
 
+struct Visibility<'a> {
+    auth: &'a AuthUser,
+    environments: Option<std::collections::HashSet<String>>,
+}
+
+impl<'a> Visibility<'a> {
+    async fn load(auth: &'a AuthUser, db: &sea_orm::DatabaseConnection) -> Result<Self, ApiError> {
+        Ok(Self { auth, environments: auth.allowed_environment_ids(db).await? })
+    }
+
+    fn is_everything(&self) -> bool {
+        self.environments.is_none() && tenancy::is_unrestricted(self.auth)
+    }
+
+    fn sees(&self, environment_id: &str, service_id: &str) -> bool {
+        self.environments.as_ref().is_none_or(|ids| ids.contains(environment_id))
+            && self.auth.can_access_service(service_id)
+    }
+}
+
+async fn scoped_totals(
+    db: &sea_orm::DatabaseConnection,
+    visible: &Visibility<'_>,
+) -> Result<OverviewResponse, ApiError> {
+    use oxploy_infra::db::entities::enums::DeploymentStatus;
+    use oxploy_infra::db::entities::{backup, deployment, domain, server};
+
+    let services: HashMap<String, String> = service_rows(db)
+        .await?
+        .into_iter()
+        .filter(|row| visible.sees(&row.environment_id, &row.id))
+        .map(|row| (row.id, row.service_type))
+        .collect();
+    let of_kind = |kind: &str| services.values().filter(|k| *k == kind).count() as u64;
+    let applications = of_kind("application");
+    let composes = of_kind("compose");
+    let databases = services.len() as u64 - applications - composes;
+    let holds = |ids: &[Option<&String>]| ids.iter().flatten().any(|id| services.contains_key(*id));
+
+    let mut deployments_running = 0;
+    let mut deployments_queued = 0;
+    let mut deployments_total = 0;
+    for row in deployment::Entity::find().all(db).await? {
+        if !holds(&[row.application_id.as_ref(), row.compose_id.as_ref()]) {
+            continue;
+        }
+        deployments_total += 1;
+        match row.status {
+            Some(DeploymentStatus::Running) => deployments_running += 1,
+            Some(
+                DeploymentStatus::Done | DeploymentStatus::Error | DeploymentStatus::Cancelled,
+            ) => {}
+            _ => deployments_queued += 1,
+        }
+    }
+    let domains = domain::Entity::find()
+        .all(db)
+        .await?
+        .iter()
+        .filter(|row| holds(&[row.application_id.as_ref(), row.compose_id.as_ref()]))
+        .count() as u64;
+    let backups = backup::Entity::find()
+        .all(db)
+        .await?
+        .iter()
+        .filter(|row| {
+            holds(&[
+                row.compose_id.as_ref(),
+                row.postgres_id.as_ref(),
+                row.mariadb_id.as_ref(),
+                row.mysql_id.as_ref(),
+                row.mongo_id.as_ref(),
+                row.libsql_id.as_ref(),
+            ])
+        })
+        .count() as u64;
+    let servers = server::Entity::find()
+        .all(db)
+        .await?
+        .iter()
+        .filter(|row| {
+            tenancy::sees_org(visible.auth, Some(&row.organization_id))
+                && visible.auth.can_access_server(&row.server_id)
+        })
+        .count() as u64;
+
+    Ok(OverviewResponse {
+        applications,
+        composes,
+        deployments_running,
+        deployments_queued,
+        deployments_total,
+        backups,
+        domains,
+        servers,
+        databases,
+    })
+}
+
 /// Every service of every kind the panel runs.
 async fn service_rows(db: &sea_orm::DatabaseConnection) -> Result<Vec<ServiceRow>, ApiError> {
     use oxploy_infra::db::entities::{
@@ -378,6 +483,7 @@ pub async fn services(
     let db = &state.db;
     let places = Places::load(db).await?;
     let last = last_deploys(db).await?;
+    let visible = Visibility::load(&auth, db).await?;
 
     let mut services = Vec::new();
     for row in service_rows(db).await? {
@@ -386,7 +492,7 @@ pub async fn services(
         else {
             continue;
         };
-        if !Places::wanted(&query, organization_id) {
+        if !Places::wanted(&query, organization_id) || !visible.sees(&row.environment_id, &row.id) {
             continue;
         }
         let last_deploy_at = if matches!(row.service_type.as_str(), "application" | "compose") {
@@ -458,6 +564,7 @@ pub async fn domains(
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     let db = &state.db;
     let places = Places::load(db).await?;
+    let visible = Visibility::load(&auth, db).await?;
 
     let applications = application::Entity::find()
         .select_only()
@@ -528,7 +635,7 @@ pub async fn domains(
         else {
             continue;
         };
-        if !Places::wanted(&query, organization_id) {
+        if !Places::wanted(&query, organization_id) || !visible.sees(environment_id, &service_id) {
             continue;
         }
         domains.push(OverviewDomain {
@@ -602,6 +709,19 @@ pub async fn backups(
     let db = &state.db;
 
     // Every destination by id: its name and its organization.
+    let visible = Visibility::load(&auth, db).await?;
+    let placed: HashMap<String, String> = if visible.is_everything() {
+        HashMap::new()
+    } else {
+        service_rows(db).await?.into_iter().map(|row| (row.id, row.environment_id)).collect()
+    };
+    let sees_service = |service_id: Option<&String>| {
+        visible.is_everything()
+            || service_id.is_some_and(|id| {
+                placed.get(id).is_some_and(|environment| visible.sees(environment, id))
+            })
+    };
+
     let destinations = destination::Entity::find()
         .select_only()
         .columns([
@@ -665,6 +785,9 @@ pub async fn backups(
         .into_iter()
         .find_map(|(kind, id)| id.map(|id| (kind, id.to_owned())))
         .unzip();
+        if !sees_service(service_id.as_ref()) {
+            continue;
+        }
         runs.push(OverviewBackup {
             kind: "backup",
             id: run.job_id,
@@ -723,6 +846,9 @@ pub async fn backups(
         .into_iter()
         .find_map(|(kind, id)| id.map(|id| (kind, id.to_owned())))
         .unzip();
+        if !sees_service(service_id.as_ref()) {
+            continue;
+        }
         runs.push(OverviewBackup {
             kind: "volume_backup",
             id: deployment.deployment_id,
