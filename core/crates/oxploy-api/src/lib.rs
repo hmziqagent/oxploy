@@ -94,6 +94,19 @@ pub fn app(state: state::AppState) -> axum::Router {
     build_app(state, true)
 }
 
+fn request_span(request: &axum::extract::Request) -> tracing::Span {
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or("<unmatched>", axum::extract::MatchedPath::as_str);
+    tracing::debug_span!(
+        "request",
+        method = %request.method(),
+        route,
+        version = ?request.version(),
+    )
+}
+
 /// [`app`], with or without the MCP endpoint. The endpoint itself calls the
 /// panel without it (PLT-017): a tool call is a request to this router, so it
 /// meets every layer a request from the network meets, and the endpoint does
@@ -108,7 +121,7 @@ pub(crate) fn build_app(state: state::AppState, with_mcp: bool) -> axum::Router 
 
     let ws = routers::build_ws_router(state.clone());
     let cors = build_cors_layer(&state.config.admin_url);
-    let trace = tower_http::trace::TraceLayer::new_for_http();
+    let trace = tower_http::trace::TraceLayer::new_for_http().make_span_with(request_span);
     let compression = tower_http::compression::CompressionLayer::new();
 
     // Audit-log layer, on the OUTER router: `nest` strips the `/api/v1`
