@@ -1870,6 +1870,13 @@ export type ObsDashboard = Schema<"DashboardResponse">;
 export type ObsErrorGroup = Schema<"ErrorGroupResponse">;
 export type ObsMonitor = Schema<"MonitorResponse">;
 export type ObsAlarm = Schema<"AlarmResponse">;
+export type ObsCronMonitor = {
+	id: string;
+	name: string;
+	last_status: string;
+	severity: string;
+	checkin_path: string;
+};
 export type ObsAnalyticsSummary = Schema<"AnalyticsSummaryResponse">;
 
 export const observabilityApi = {
@@ -1892,6 +1899,10 @@ export const observabilityApi = {
 		apiFetch<{ monitors: ObsMonitor[] }>(`/projects/${projectId}/observability/monitors`),
 	createMonitor: (projectId: string, body: Schema<"CreateMonitorRequest">) =>
 		apiFetch<ObsMonitor>(`/projects/${projectId}/observability/monitors`, { method: "POST", body: JSON.stringify(body) }),
+	cronMonitors: (projectId: string) =>
+		apiFetch<{ cron_monitors: ObsCronMonitor[] }>(`/projects/${projectId}/observability/cron-monitors`),
+	createCronMonitor: (projectId: string, body: { name: string; slug: string; expected_interval_secs: number; severity: string }) =>
+		apiFetch<ObsCronMonitor>(`/projects/${projectId}/observability/cron-monitors`, { method: "POST", body: JSON.stringify(body) }),
 	checkMonitor: (projectId: string, monitorId: string) =>
 		apiFetch(`/projects/${projectId}/observability/monitors/${monitorId}/check`, { method: "POST" }),
 	alarms: (projectId: string) =>
