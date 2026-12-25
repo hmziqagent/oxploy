@@ -183,6 +183,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         automation_run::Entity,
         automation_schedule::Entity,
         automation_webhook::Entity,
+        azure_devops::Entity,
         backup::Entity,
         backup_execution::Entity,
         volume_backup_execution::Entity,
