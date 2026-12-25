@@ -91,3 +91,33 @@ async fn applying_an_export_keeps_both_schedules_of_a_service() {
         assert_eq!(row.schedule, schedule);
     }
 }
+
+#[tokio::test]
+async fn one_schedule_of_a_database_archives_its_wal() {
+    if skip_without_database().await {
+        return;
+    }
+    let t = tenants().await;
+    let org = &t.a;
+    let body = |wal: bool| {
+        json!({
+            "service_type": "postgres", "service_id": org.postgres, "schedule": "0 3 * * *",
+            "destination_id": org.destination, "wal_archiving": wal,
+        })
+        .to_string()
+    };
+    let token = Some(org.token.as_str());
+    let (status, first) = call(&t.state, "POST", "/backups", token, Some(&body(true))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, value) = call(&t.state, "POST", "/backups", token, Some(&body(true))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    let (status, second) = call(&t.state, "POST", "/backups", token, Some(&body(false))).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+
+    let on = json!({ "wal_archiving": true }).to_string();
+    let uri = |row: &serde_json::Value| format!("/backups/{}", row["id"].as_str().unwrap());
+    let (status, value) = call(&t.state, "PATCH", &uri(&second), token, Some(&on)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    let (status, value) = call(&t.state, "PATCH", &uri(&first), token, Some(&on)).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+}

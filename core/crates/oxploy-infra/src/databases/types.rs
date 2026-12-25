@@ -1619,6 +1619,7 @@ impl Engine {
                 | Self::Valkey
                 | Self::Postgis
                 | Self::Timescaledb
+                | Self::Clickhouse
                 | Self::Cassandra
                 | Self::Scylladb
         )
@@ -2139,7 +2140,11 @@ mod tests {
                 ["CMD", "/usr/bin/clickhouse", "client", "--query", "SELECT 1"]
             );
         }
-        assert!(!Engine::Clickhouse.probe_reads_password());
+    }
+
+    #[test]
+    fn a_clickhouse_container_of_an_earlier_version_is_told_its_new_password() {
+        assert!(Engine::Clickhouse.probe_reads_password());
     }
 
     #[test]

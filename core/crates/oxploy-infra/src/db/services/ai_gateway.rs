@@ -586,8 +586,10 @@ pub async fn append_workflow_memory(
     Ok(Some(active.update(db).await?))
 }
 
-/// Create a run for an error, unless the workflow has one in progress or had
-/// one for the same error group within a day.
+const MAX_ERROR_RUNS_PER_DAY: usize = 10;
+
+/// Create a run for an error, unless the workflow has one in progress, had one
+/// for the same error group within a day, or had its share of the day.
 pub async fn create_error_run(
     db: &DatabaseConnection,
     workflow: &ai_agent_workflow::Model,
@@ -601,11 +603,19 @@ pub async fn create_error_run(
         .all(&txn)
         .await?;
     let group = event.get("error_group_id").and_then(serde_json::Value::as_str);
-    let covered = recent.iter().any(|run| {
-        run.status == "running"
-            || group.is_some()
-                && run.trigger_event_json.get("error_group_id").and_then(|g| g.as_str()) == group
-    });
+    let from_errors = recent
+        .iter()
+        .filter(|run| {
+            run.trigger_event_json.get("trigger").and_then(|t| t.as_str()) == Some("error_ingest")
+        })
+        .count();
+    let covered = from_errors >= MAX_ERROR_RUNS_PER_DAY
+        || recent.iter().any(|run| {
+            run.status == "running"
+                || group.is_some()
+                    && run.trigger_event_json.get("error_group_id").and_then(|g| g.as_str())
+                        == group
+        });
     if covered {
         return Ok(None);
     }

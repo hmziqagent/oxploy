@@ -2,6 +2,8 @@
 
 #![allow(missing_docs)]
 
+use std::time::Duration;
+
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::routers::agent_run::{Run, Tool, redacted};
@@ -11,7 +13,10 @@ use axum::Json;
 use axum::extract::{Path, State};
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::{application, environment};
 use oxploy_infra::db::services::ai_gateway as svc;
+use oxploy_infra::outbound;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::instrument;
@@ -32,6 +37,9 @@ pub struct CreateWorkflowRequest {
     pub name: String,
     #[garde(length(min = 1, max = 64))]
     pub trigger_kind: String,
+    /// The application (application_id), the model (model), and for a workflow
+    /// started by errors whether it may open pull requests without anyone
+    /// asking (open_pr_on_error, off unless true).
     #[garde(skip)]
     pub trigger_config_json: Option<Value>,
     #[garde(skip)]
@@ -75,6 +83,9 @@ pub async fn create_workflow(
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     ensure_project(&state, &project_id).await?;
+    if body.trigger_kind == ERROR_TRIGGER {
+        require_whole_project(&auth, &state, &project_id).await?;
+    }
     let m = svc::create_workflow(
         &state.db,
         project_id,
@@ -134,6 +145,56 @@ fn run_resp(m: oxploy_infra::db::entities::ai_agent_run::Model) -> WorkflowRunRe
     }
 }
 
+const ERROR_TRIGGER: &str = "error";
+const OPEN_PR_ON_ERROR: &str = "open_pr_on_error";
+
+async fn require_whole_project(
+    auth: &AuthUser,
+    state: &AppState,
+    project_id: &str,
+) -> Result<(), ApiError> {
+    let visible = Visible::load(auth, &state.db).await?;
+    if visible.unrestricted() {
+        return Ok(());
+    }
+    let all = project_applications(&state.db, project_id).await?;
+    if all.iter().all(|id| visible.service(id)) {
+        return Ok(());
+    }
+    Err(ApiError::Forbidden(
+        "a workflow started by errors reads the code of every application of the project, and you \
+         do not have access to all of them"
+            .into(),
+    ))
+}
+
+async fn project_applications(
+    db: &sea_orm::DatabaseConnection,
+    project_id: &str,
+) -> Result<Vec<String>, sea_orm::DbErr> {
+    let environments: Vec<String> = environment::Entity::find()
+        .filter(environment::Column::ProjectId.eq(project_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|row| row.environment_id)
+        .collect();
+    let rows = application::Entity::find()
+        .filter(application::Column::EnvironmentId.is_in(environments))
+        .all(db)
+        .await?;
+    Ok(rows.into_iter().map(|row| row.application_id).collect())
+}
+
+fn seen_by(visible: &Visible, run: &oxploy_infra::db::entities::ai_agent_run::Model) -> bool {
+    run.transcript_json
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("application_id")?.as_str())
+        .all(|application| visible.service(application))
+}
+
 fn tool_allowed(allowlist: &Value, tool: &str) -> bool {
     match allowlist {
         Value::Array(arr) => arr.iter().any(|v| v.as_str() == Some(tool)),
@@ -155,8 +216,10 @@ async fn start_run(
         "ts": chrono::Utc::now().to_rfc3339(), "type": "run_started",
         "workflow_id": wf.id, "actor": actor,
     })];
-    let tool = Tool::named(requested_tool)
-        .filter(|_| tool_allowed(&wf.tool_allowlist_json, requested_tool));
+    let tool = Tool::named(requested_tool).filter(|tool| {
+        tool_allowed(&wf.tool_allowlist_json, requested_tool)
+            || *tool == Tool::Analyze && tool_allowed(&wf.tool_allowlist_json, "open_pr")
+    });
     let Some(tool) = tool else {
         transcript.push(serde_json::json!({"type": "tool_denied", "tool": requested_tool, "allowlist": wf.tool_allowlist_json}));
         let finished = svc::finish_run(
@@ -172,6 +235,17 @@ async fn start_run(
         return Ok(finished.unwrap_or(run));
     };
     transcript.push(serde_json::json!({"type": "tool_allowed", "tool": requested_tool}));
+    if visible.is_none()
+        && tool == Tool::Analyze
+        && tool_allowed(&wf.tool_allowlist_json, "open_pr")
+    {
+        transcript.push(serde_json::json!({
+            "type": "pull_request_withheld",
+            "reason": "anyone who holds the public error key can send an error, so an error alone \
+                       opens no pull request: run the workflow by hand, or set \
+                       trigger_config_json.open_pr_on_error",
+        }));
+    }
     run.transcript_json = Value::Array(transcript.clone());
     Run {
         state: state.clone(),
@@ -205,9 +279,10 @@ async fn run_error_workflows(
     event: &Value,
 ) -> Result<(), sea_orm::DbErr> {
     let workflows = svc::list_workflows(&state.db, project_id).await?;
-    for wf in workflows.into_iter().filter(|w| w.trigger_kind == "error" && w.is_enabled) {
+    for wf in workflows.into_iter().filter(|w| w.trigger_kind == ERROR_TRIGGER && w.is_enabled) {
+        let chosen = wf.trigger_config_json.get(OPEN_PR_ON_ERROR) == Some(&Value::Bool(true));
         let requested_tool = if tool_allowed(&wf.tool_allowlist_json, "open_pr") {
-            "open_pr".to_owned()
+            if chosen { "open_pr" } else { "analyze" }.to_owned()
         } else {
             wf.tool_allowlist_json
                 .as_array()
@@ -271,8 +346,9 @@ pub async fn list_runs(
     if wf.project_id != project_id {
         return Err(ApiError::NotFound("Workflow not found".into()));
     }
+    let visible = Visible::load(&auth, &state.db).await?;
     let items = svc::list_runs(&state.db, &workflow_id).await?;
-    Ok(Json(items.into_iter().map(run_resp).collect()))
+    Ok(Json(items.into_iter().filter(|run| seen_by(&visible, run)).map(run_resp).collect()))
 }
 
 /// Get run.
@@ -288,7 +364,8 @@ pub async fn get_run(
     let Some(run) = svc::find_run(&state.db, &run_id).await? else {
         return Err(ApiError::NotFound("Run not found".into()));
     };
-    if run.project_id != project_id {
+    let visible = Visible::load(&auth, &state.db).await?;
+    if run.project_id != project_id || !seen_by(&visible, &run) {
         return Err(ApiError::NotFound("Run not found".into()));
     }
     Ok(Json(run_resp(run)))
@@ -314,6 +391,13 @@ pub struct McpServerResponse {
     pub is_enabled: bool,
 }
 
+const MAX_TOOL_ANSWER_BYTES: usize = 8 * 1024 * 1024;
+
+fn tool_server_url(url: &str) -> Result<url::Url, ApiError> {
+    outbound::check_url(url)
+        .map_err(|why| ApiError::BadRequest(format!("the MCP server's url is refused: {why}")))
+}
+
 /// Create mcp server.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-agents/mcp-servers", operation_id = "ai_agents_create_mcp_server", tag = "ai-agents", params(("id" = String, Path)), request_body = CreateMcpServerRequest, responses((status = 200, body = McpServerResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
@@ -326,6 +410,7 @@ pub async fn create_mcp_server(
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     ensure_project(&state, &project_id).await?;
+    tool_server_url(&body.url)?;
     let m = svc::create_mcp_server(
         &state.db,
         project_id,
@@ -407,17 +492,36 @@ pub async fn invoke_mcp_tool(
     if !tool_allowed(&server.allowlist_json, &body.tool) {
         return Err(ApiError::Forbidden("tool not allowlisted for this MCP server".into()));
     }
-    let client = reqwest::Client::new();
-    let resp = client
-        .post(&server.url)
+    let url = tool_server_url(&server.url)?;
+    let client = outbound::guarded_client(
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(120)),
+        5,
+    )
+    .map_err(|e| ApiError::Internal(format!("MCP client: {e}")))?;
+    let mut resp = client
+        .post(url)
         .json(&serde_json::json!({"tool": body.tool, "arguments": body.arguments.unwrap_or_else(|| serde_json::json!({}))}))
         .send()
         .await
         .map_err(|e| ApiError::BadRequest(format!("MCP server request failed: {e}")))?;
     let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    let result: Value =
-        serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({"raw": text}));
+    let mut answer = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("MCP server answer was cut off: {e}")))?
+    {
+        if answer.len() + chunk.len() > MAX_TOOL_ANSWER_BYTES {
+            return Err(ApiError::BadRequest(format!(
+                "MCP server answered with more than {MAX_TOOL_ANSWER_BYTES} bytes"
+            )));
+        }
+        answer.extend_from_slice(&chunk);
+    }
+    let result: Value = serde_json::from_slice(&answer)
+        .unwrap_or_else(|_| serde_json::json!({"raw": String::from_utf8_lossy(&answer)}));
     if !status.is_success() {
         return Err(ApiError::BadRequest(format!("MCP server returned {status}: {result}")));
     }

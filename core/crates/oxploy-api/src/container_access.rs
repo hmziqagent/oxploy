@@ -147,7 +147,9 @@ impl ContainerOwners {
 
     pub(crate) fn owner_of(&self, labels: &Labels) -> Option<&ContainerOwner> {
         let label = |key: &str| labels.get(key).map(String::as_str);
-        let id = if let Some(project) = label(COMPOSE_PROJECT) {
+        let started_by_compose = labels.contains_key(COMPOSE_FOLDER);
+        // why: docker compose build writes the project label into the image, so a container started by anything else can carry it.
+        let id = if let Some(project) = label(COMPOSE_PROJECT).filter(|_| started_by_compose) {
             self.composes.only(project).filter(|_| deployed_by_oxploy(labels, project))
         } else if let Some(stack) = label(STACK) {
             self.composes.only(stack)
@@ -407,7 +409,22 @@ mod tests {
             None
         );
         assert_eq!(owner(&[(COMPOSE_PROJECT, "shop-web")]), None);
-        assert_eq!(owner(&[(COMPOSE_PROJECT, "oxploy"), (APP_NAME, "oxploy")]), None);
+        assert_eq!(
+            owner(&[
+                (COMPOSE_PROJECT, "oxploy"),
+                (COMPOSE_FOLDER, "/etc/oxploy"),
+                (APP_NAME, "oxploy")
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_label_left_in_an_image_by_compose_takes_no_container_away() {
+        let left = (COMPOSE_PROJECT, "elsewhere");
+        assert_eq!(owner(&[left, (APP_NAME, "shop-web")]).as_deref(), Some("mine-too"));
+        assert_eq!(owner(&[left, (STACK, "shop")]).as_deref(), Some("stack"));
+        assert_eq!(owner(&[left, (DATABASE_ID, "database")]).as_deref(), Some("database"));
     }
 
     #[test]

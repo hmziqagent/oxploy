@@ -474,7 +474,8 @@ pub async fn services(
     State(state): State<AppState>,
     Query(query): Query<OverviewQuery>,
 ) -> Result<Json<Vec<OverviewService>>, ApiError> {
-    auth.require_permission(Action::Read, ResourceType::Settings)?;
+    auth.require_permission(Action::Read, ResourceType::Settings)
+        .or_else(|_| auth.require_permission(Action::Read, ResourceType::Application))?;
     let db = &state.db;
     let places = Places::load(db).await?;
     let last = last_deploys(db).await?;

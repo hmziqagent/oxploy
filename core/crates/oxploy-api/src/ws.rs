@@ -497,13 +497,6 @@ pub(crate) async fn resolve_container_server(
     if let Some(sid) = explicit_server_id.filter(|s| !s.is_empty()) {
         return state.resolve_server(Some(sid)).await;
     }
-    if let Ok(local) = state.resolve_server(None).await {
-        if local.docker().inspect_container(container_id).await.is_ok() {
-            return Ok(local);
-        }
-        local.close().await;
-    }
-
     let failed = |what: &str, e: &dyn std::fmt::Display| {
         oxploy_infra::error::InfraError::OperationFailed(format!("failed to list {what}: {e}"))
     };
@@ -515,6 +508,23 @@ pub(crate) async fn resolve_container_server(
         .map_err(|e| failed("services", &format!("{e:?}")))?;
     let likely = owners.servers_named_like(container_id);
     servers.sort_by_key(|server| !likely.contains(&server.server_id.as_str()));
+    let mut left_behind = None;
+    if let Ok(local) = state.resolve_server(None).await {
+        match local.docker().inspect_container(container_id).await {
+            Ok(found) => {
+                let labels = found.config.and_then(|config| config.labels).unwrap_or_default();
+                let moved = owners.owner_of(&labels).is_some_and(|owner| {
+                    crate::tenancy::named_server(owner.server_id.as_deref()).is_some()
+                });
+                if !moved {
+                    return Ok(local);
+                }
+                servers.retain(|server| likely.contains(&server.server_id.as_str()));
+                left_behind = Some(local);
+            }
+            Err(_) => local.close().await,
+        }
+    }
     for server in servers {
         if is_local_server_id(Some(&server.server_id)) {
             continue;
@@ -523,14 +533,19 @@ pub(crate) async fn resolve_container_server(
             continue;
         };
         if ctx.docker().inspect_container(container_id).await.is_ok() {
+            if let Some(local) = left_behind {
+                local.close().await;
+            }
             return Ok(ctx);
         }
         ctx.close().await;
     }
 
-    Err(oxploy_infra::error::InfraError::OperationFailed(format!(
-        "container {container_id} not found on local or any configured server"
-    )))
+    left_behind.ok_or_else(|| {
+        oxploy_infra::error::InfraError::OperationFailed(format!(
+            "container {container_id} not found on local or any configured server"
+        ))
+    })
 }
 
 // ---------------------------------------------------------------------------

@@ -221,6 +221,114 @@ async fn a_missing_permission_is_named_and_leaves_no_branch() {
     assert!(last.path.contains("/git/refs/heads/oxploy/fix-"), "{}", last.path);
 }
 
+async fn error_report(c: &Cast, id: &str, kind: &str) -> (String, String) {
+    let uri = format!("/projects/{}/observability", c.p1);
+    let token = &c.owner1_token;
+    let settings = expect(&c.state, "GET", &uri, token, None, StatusCode::OK).await;
+    let on = json!({ "enabled": true, "error_tracking_enabled": true }).to_string();
+    expect(&c.state, "PUT", &uri, token, Some(&on), StatusCode::OK).await;
+    let mut exception = event()["stacktrace"].clone();
+    exception["values"][0]["type"] = json!(kind);
+    let report = json!({ "event_id": id, "level": "error", "exception": exception });
+    let envelope = format!("{{}}\n{{\"type\":\"event\"}}\n{report}\n");
+    let ingest = format!(
+        "/ingest/{}/envelope?key={}",
+        settings["id"].as_str().unwrap(),
+        settings["ingest_key"].as_str().unwrap()
+    );
+    (ingest, envelope)
+}
+
+#[tokio::test]
+async fn an_error_opens_a_pull_request_only_where_that_was_chosen() {
+    if skip_without_database().await {
+        return;
+    }
+    let (c, fake) = estate().await;
+    workflow(&c, "error", 100, "open_pr", json!({ "open_pr_on_error": true })).await;
+    let (ingest, envelope) = error_report(&c, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "KeyError").await;
+    let (status, value) = call(&c.state, "POST", &ingest, None, Some(&envelope)).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let mut found = None;
+    for _ in 0..600 {
+        found = ai_agent_run::Entity::find().one(&c.state.db).await.unwrap();
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let done = ended(&c, &found.expect("the error started no run").id).await;
+    assert_eq!(done["pr_url"], "https://github.test/acme/app/pull/7", "{done}");
+    assert_eq!(fake.write_to("/pulls")["base"], "main");
+}
+
+#[tokio::test]
+async fn errors_start_only_so_many_runs_a_day() {
+    use oxploy_infra::db::services::ai_gateway as svc;
+    if skip_without_database().await {
+        return;
+    }
+    let c = cast().await;
+    let id = workflow(&c, "error", 100, "analyze", json!({})).await;
+    let row = svc::find_workflow(&c.state.db, &id).await.unwrap().unwrap();
+    let mut started = 0;
+    for group in 0..30 {
+        let event = json!({ "trigger": "error_ingest", "error_group_id": group.to_string() });
+        if let Some(run) = svc::create_error_run(&c.state.db, &row, event).await.unwrap() {
+            started += 1;
+            svc::finish_run(&c.state.db, &run.id, "completed", json!([]), None, None, 0)
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(started, 10);
+    svc::create_run(&c.state.db, &row, json!({ "kind": "manual" })).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_run_shows_no_application_its_reader_may_not_see() {
+    use oxploy_infra::db::entities::member;
+    if skip_without_database().await {
+        return;
+    }
+    let c = cast().await;
+    let fake = Fake::start().await;
+    add_provider(&c, &fake, "openai_compatible").await;
+    github_source(&c, &fake, &c.app_p1_e2).await;
+    let id = workflow(&c, "manual", 100, "analyze", json!({})).await;
+    let done = run(&c, &id, "analyze", event()).await;
+    assert_eq!(done["status"], "completed", "{done}");
+
+    let runs = format!("/projects/{}/ai-agents/workflows/{id}/runs", c.p1);
+    let one = format!("/projects/{}/ai-agents/runs/{}", c.p1, done["id"].as_str().unwrap());
+    let member = &c.member_token;
+    let listed = expect(&c.state, "GET", &runs, member, None, StatusCode::OK).await;
+    assert_eq!(listed, json!([]));
+    let (status, value) = call(&c.state, "GET", &one, Some(member), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    let listed = expect(&c.state, "GET", &runs, &c.owner1_token, None, StatusCode::OK).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    let row = member::Entity::find()
+        .filter(member::Column::UserId.eq(&c.member1_id))
+        .one(&c.state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut row = row.into_active_model();
+    row.can_create_services = Set(true);
+    row.environment_access_tiers = Set(Some(json!({ c.e1.clone(): "write" })));
+    row.update(&c.state.db).await.unwrap();
+    let uri = format!("/projects/{}/ai-agents/workflows", c.p1);
+    let body = |trigger: &str| {
+        json!({ "name": "w", "trigger_kind": trigger, "budget_cents": 5 }).to_string()
+    };
+    expect(&c.state, "POST", &uri, member, Some(&body("manual")), StatusCode::OK).await;
+    let (status, value) = call(&c.state, "POST", &uri, Some(member), Some(&body("error"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+    assert!(value.to_string().contains("every application of the project"), "{value}");
+}
+
 #[tokio::test]
 async fn error_intake_answers_before_the_model_and_runs_an_error_once() {
     if skip_without_database().await {
@@ -228,23 +336,8 @@ async fn error_intake_answers_before_the_model_and_runs_an_error_once() {
     }
     let (c, fake) = estate().await;
     let id = workflow(&c, "error", 100, "open_pr", json!({})).await;
-    let settings_uri = format!("/projects/{}/observability", c.p1);
-    let token = &c.owner1_token;
-    let settings = expect(&c.state, "GET", &settings_uri, token, None, StatusCode::OK).await;
-    let on = json!({ "enabled": true, "error_tracking_enabled": true }).to_string();
-    expect(&c.state, "PUT", &settings_uri, token, Some(&on), StatusCode::OK).await;
-
-    let report = json!({
-        "event_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "level": "error",
-        "exception": event()["stacktrace"],
-    });
-    let envelope = format!("{{}}\n{{\"type\":\"event\"}}\n{report}\n");
-    let ingest = format!(
-        "/ingest/{}/envelope?key={}",
-        settings["id"].as_str().unwrap(),
-        settings["ingest_key"].as_str().unwrap()
-    );
+    let (ingest, envelope) =
+        error_report(&c, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ValueError").await;
     fake.hold_model(true);
     let answered = tokio::time::timeout(
         std::time::Duration::from_secs(20),
@@ -270,6 +363,9 @@ async fn error_intake_answers_before_the_model_and_runs_an_error_once() {
     fake.hold_model(false);
     let done = ended(&c, &runs[0].id).await;
     assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["pr_url"], Value::Null, "{done}");
+    assert!(done["transcript"].to_string().contains("pull_request_withheld"), "{done}");
+    assert!(fake.writes().is_empty(), "an error alone wrote to the repository");
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(ai_agent_run::Entity::find().all(&c.state.db).await.unwrap().len(), 1);
 }

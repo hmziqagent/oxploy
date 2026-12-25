@@ -158,6 +158,8 @@ async fn restore_from(
     };
 
     let kept = options.data_dir.join(format!("restore-backup-{tag}"));
+    let key_file = options.data_dir.join(DATA_KEY_FILE);
+    let had_key_file = key_file.exists();
     let outcome = async {
         refuse_a_running_panel(database, &admin).await?;
         let applied = apply_files(&unpacked.files, &options.data_dir, &kept)?;
@@ -180,7 +182,9 @@ async fn restore_from(
             (Err(e), _) | (_, Err(e)) => {
                 applied.undo()?;
                 if kept.join(DATA_KEY_FILE).is_file() {
-                    std::fs::copy(kept.join(DATA_KEY_FILE), options.data_dir.join(DATA_KEY_FILE))?;
+                    std::fs::copy(kept.join(DATA_KEY_FILE), &key_file)?;
+                } else if !had_key_file && key_file.exists() {
+                    std::fs::remove_file(&key_file)?;
                 }
                 Err(e)
             }

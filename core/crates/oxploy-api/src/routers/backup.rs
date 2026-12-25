@@ -584,6 +584,9 @@ pub async fn create_backup(
         }
         None => None,
     };
+    if body.wal_archiving.unwrap_or(false) {
+        require_only_archive(&txn, &app_name, None).await?;
+    }
     let backup = sea_orm::ActiveModelTrait::insert(
         backup_entity::ActiveModel {
             backup_id: sea_orm::Set(ulid::Ulid::new().to_string()),
@@ -734,6 +737,9 @@ pub async fn update_backup(
             database_type_to_str(existing.database_type)
         )));
     }
+    if body.wal_archiving == Some(true) && !existing.wal_archiving {
+        require_only_archive(&state.db, &existing.app_name, Some(&existing.backup_id)).await?;
+    }
 
     // Judge databases-backups round 14 (LOW): same cron validation on update.
     if let Some(schedule) = body.schedule.as_deref().filter(|s| !s.trim().is_empty())
@@ -782,6 +788,30 @@ pub async fn update_backup(
 
     notify_scheduler_backup_upsert(&state, &updated).await;
     Ok(Json(BackupResponse::from(updated)))
+}
+
+async fn require_only_archive(
+    db: &impl sea_orm::ConnectionTrait,
+    app_name: &str,
+    except: Option<&str>,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::backup;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let taken = backup::Entity::find()
+        .filter(backup::Column::AppName.eq(app_name))
+        .filter(backup::Column::WalArchiving.eq(true))
+        .all(db)
+        .await?
+        .into_iter()
+        .any(|row| Some(row.backup_id.as_str()) != except);
+    if taken {
+        return Err(ApiError::Conflict(
+            "another backup schedule of this database already archives its WAL: two archives would \
+             each miss what the other took, so turn wal_archiving off there first"
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Tell the scheduler a backup row changed (upsert or remove its cron).

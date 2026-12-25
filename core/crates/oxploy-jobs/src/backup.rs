@@ -328,6 +328,7 @@ async fn run(
     log.say(format!("Streaming the {streamed} into {s3_key}")).await;
 
     // 4. Stream the backup directly to S3 without buffering the whole dump
+    let mut s3_key = s3_key;
     let size_bytes = if of_a_volume {
         Box::pin(stream_volume_to_s3(db, job_id, server_ctx.docker(), s3, &s3_key, job, log))
             .await?
@@ -342,7 +343,9 @@ async fn run(
         )
         .await?
     } else if job.backup_type == "web-server" {
-        stream_webserver_to_s3(s3, &s3_key, job, log).await?
+        let archived = stream_webserver_to_s3(s3, &s3_key, job, log).await?;
+        s3_key = archived.key;
+        archived.bytes
     } else {
         let service = if job.backup_type == "database" {
             recorded_service(db, &job.backup_id).await?
@@ -1976,7 +1979,19 @@ async fn rotate_backups(
         ))
         .await;
     }
-    rotate_under(s3, &files.folder, BACKUP_FILE_EXTENSION, keep, log, |key| files.holds(key)).await
+    if job.backup_type != "web-server" {
+        return rotate_under(s3, &files.folder, BACKUP_FILE_EXTENSION, keep, log, |key| {
+            files.holds(key)
+        })
+        .await;
+    }
+    for files_only in [false, true] {
+        rotate_under(s3, &files.folder, BACKUP_FILE_EXTENSION, keep, log, |key| {
+            files.holds(key) && basename(key).contains(FILES_ONLY) == files_only
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 /// Keep the newest `keep` archives of the volume `volume_name`, and delete
@@ -2752,7 +2767,7 @@ async fn stream_webserver_to_s3(
     s3_key: &str,
     job: &BackupJob,
     log: &Log<'_>,
-) -> JobResult<u64> {
+) -> JobResult<Archived> {
     if job.server_id.is_some() {
         return Err(JobError::Other("a web-server backup is of the panel's own host".to_owned()));
     }
@@ -2792,6 +2807,19 @@ impl std::io::Write for Chunks {
     }
 }
 
+const FILES_ONLY: &str = "_files-only.";
+
+fn files_only_key(s3_key: &str) -> String {
+    let stem = s3_key.strip_suffix(&format!(".{BACKUP_FILE_EXTENSION}")).unwrap_or(s3_key);
+    format!("{stem}{FILES_ONLY}{BACKUP_FILE_EXTENSION}")
+}
+
+#[derive(Debug)]
+struct Archived {
+    key: String,
+    bytes: u64,
+}
+
 async fn archive_instance(
     s3: &ObjectStore,
     s3_key: &str,
@@ -2800,7 +2828,7 @@ async fn archive_instance(
     work: &std::path::Path,
     database: &PanelDatabase,
     log: &Log<'_>,
-) -> JobResult<u64> {
+) -> JobResult<Archived> {
     let path = work.join("database.dump");
     log.say(format!("Dumping the database {}", database.name())).await;
     let (dump, missing_database) = match database.dump(&path).await {
@@ -2816,7 +2844,8 @@ async fn archive_instance(
         Err(e) => return Err(instance_error(&e)),
     };
 
-    log.say(format!("Archiving {}", data_dir.display())).await;
+    let key = if dump.is_some() { s3_key.to_owned() } else { files_only_key(s3_key) };
+    log.say(format!("Archiving {} into {key}", data_dir.display())).await;
     let options = ArchiveOptions {
         panel_version: env!("CARGO_PKG_VERSION").to_owned(),
         data_key: std::env::var("OXPLOY_DATA_KEY").ok(),
@@ -2828,7 +2857,7 @@ async fn archive_instance(
     let archiving = tokio::task::spawn_blocking(move || {
         instance_backup::write_archive(&source, dump.as_deref(), Chunks(sender), &options)
     });
-    let mut uploader = s3.start_stream_upload(s3_key);
+    let mut uploader = s3.start_stream_upload(&key);
     let mut noted = Noted::default();
     while let Some(chunk) = chunks.recv().await {
         if let Err(e) = uploader.write_chunk(&chunk).await {
@@ -2860,7 +2889,7 @@ async fn archive_instance(
     );
     log.say(format!("Archived {} files {dumped}", manifest.files.len())).await;
     info!(size_bytes, "web-server backup streamed to the destination");
-    Ok(size_bytes)
+    Ok(Archived { key, bytes: size_bytes })
 }
 
 #[cfg(test)]
@@ -3000,7 +3029,7 @@ mod tests {
         assert_eq!(image, "alpine");
     }
 
-    async fn archived(pg_dump: Option<&str>) -> (tempfile::TempDir, JobResult<u64>, String) {
+    async fn archived(pg_dump: Option<&str>) -> (tempfile::TempDir, JobResult<Archived>, String) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let data = tmp.path().join("data");
         let work = data.join(instance_backup::WORK_DIR).join("run");
@@ -3043,9 +3072,14 @@ mod tests {
     async fn without_a_pg_dump_the_files_are_still_backed_up() {
         let (tmp, outcome, log) = archived(None).await;
 
-        let bytes = outcome.expect("the backup");
-        let archive = tmp.path().join("store/a/web-server/1.dump");
-        assert_eq!(std::fs::metadata(&archive).expect("archive").len(), bytes);
+        let made = outcome.expect("the backup");
+        assert_eq!(made.key, "a/web-server/1_files-only.dump");
+        assert_eq!(
+            encryption_key_key(&made.key, BACKUP_FILE_EXTENSION),
+            "a/web-server/1_files-only.key.txt"
+        );
+        let archive = tmp.path().join("store").join(&made.key);
+        assert_eq!(std::fs::metadata(&archive).expect("archive").len(), made.bytes);
         let unpacked = instance_backup::unpack(&archive, &tmp.path().join("out")).expect("unpack");
         assert!(unpacked.dump.is_none());
         assert!(unpacked.files.join("traefik/acme.json").is_file());
@@ -3060,6 +3094,38 @@ mod tests {
 
         assert!(outcome.is_err());
         assert!(!tmp.path().join("store/a/web-server/1.dump").exists());
+    }
+
+    #[tokio::test]
+    async fn an_archive_without_the_database_replaces_none_that_has_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let s3 = ObjectStore::Local(oxploy_infra::s3::LocalStore::new(tmp.path().join("store")));
+        let mut keys = Vec::new();
+        for day in 1..=5 {
+            let key = format!("a/web-server/2026010{day}_000000.dump");
+            keys.push(if day > 2 { files_only_key(&key) } else { key });
+        }
+        for key in &keys {
+            s3.put_object(key, b"archive").await.expect("put");
+        }
+        let log_path = tmp.path().join("log").to_string_lossy().into_owned();
+        for files_only in [false, true] {
+            rotate_under(
+                &s3,
+                "a/web-server/",
+                BACKUP_FILE_EXTENSION,
+                2,
+                &Log::new(&log_path),
+                |key| basename(key).contains(FILES_ONLY) == files_only,
+            )
+            .await
+            .expect("rotation");
+        }
+        let left = s3.list_every_object_with_sizes("a/web-server/").await.expect("list");
+        let mut left: Vec<String> = left.into_iter().map(|object| object.key).collect();
+        left.sort();
+        keys.remove(2);
+        assert_eq!(left, keys);
     }
 }
 

@@ -514,6 +514,7 @@ async fn channel_projects(
     db: &sea_orm::DatabaseConnection,
     organization_id: &str,
     requested: Option<Vec<String>>,
+    stored: Option<&serde_json::Value>,
 ) -> Result<Option<serde_json::Value>, ApiError> {
     use oxploy_infra::db::entities::project;
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -523,9 +524,19 @@ async fn channel_projects(
     if ids.is_empty() {
         return Ok(None);
     }
-    let mut found =
-        project::Entity::find().filter(project::Column::ProjectId.is_in(ids)).all(db).await?;
-    if found.iter().any(|project| project.organization_id != organization_id) {
+    let mut found = project::Entity::find()
+        .filter(project::Column::ProjectId.is_in(ids.clone()))
+        .all(db)
+        .await?;
+    let was_stored = |id: &String| {
+        stored
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|stored| stored.iter().any(|old| old.as_str() == Some(id)))
+    };
+    let unknown = ids
+        .iter()
+        .any(|id| !was_stored(id) && !found.iter().any(|project| project.project_id == *id));
+    if unknown || found.iter().any(|project| project.organization_id != organization_id) {
         return Err(ApiError::Validation {
             fields: std::iter::once((
                 "project_ids".to_owned(),
@@ -591,7 +602,7 @@ pub async fn create_notification(
     // the create-time event flags included (notifications-git task 8) —
     // replicates create_notification, which cannot take flags.
     use oxploy_infra::db::entities::notification;
-    let project_ids = channel_projects(&state.db, &org_id, body.project_ids).await?;
+    let project_ids = channel_projects(&state.db, &org_id, body.project_ids, None).await?;
     let now = chrono::Utc::now().to_rfc3339();
     let notification = sea_orm::ActiveModelTrait::insert(
         notification::ActiveModel {
@@ -754,10 +765,12 @@ pub async fn update_notification(
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
 
     let organization_id = existing.organization_id.clone();
+    let stored = existing.project_ids.clone();
     let mut active: oxploy_infra::db::entities::notification::ActiveModel = existing.into();
     if let Some(project_ids) = body.project_ids {
-        active.project_ids =
-            Set(channel_projects(&state.db, &organization_id, Some(project_ids)).await?);
+        let kept =
+            channel_projects(&state.db, &organization_id, Some(project_ids), stored.as_ref());
+        active.project_ids = Set(kept.await?);
     }
     if let Some(security_alert) = body.security_alert {
         active.security_alert = Set(security_alert);
