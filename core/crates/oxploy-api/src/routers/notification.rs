@@ -1096,13 +1096,15 @@ pub async fn receive_threshold_alert(
         &body.server_name,
         &body.metric,
     );
+    let reporting = reporting_server(&state.db, &body.server_name).await?;
     if body.value >= body.threshold {
-        let message = oxploy_notifications::fanout::server_threshold_message(
+        let mut message = oxploy_notifications::fanout::server_threshold_message(
             &body.server_name,
             &body.metric,
             body.value,
             body.threshold,
         );
+        message.server_id = reporting;
         let outcome = oxploy_notifications::throttle::dispatch_firing(
             &state.db,
             &key,
@@ -1119,12 +1121,13 @@ pub async fn receive_threshold_alert(
             "delivered": report.delivered,
         })))
     } else {
-        let recovery = oxploy_notifications::fanout::server_threshold_recovered_message(
+        let mut recovery = oxploy_notifications::fanout::server_threshold_recovered_message(
             &body.server_name,
             &body.metric,
             body.value,
             body.threshold,
         );
+        recovery.server_id = reporting;
         let outcome = oxploy_notifications::throttle::dispatch_recovery(&state.db, &key, &recovery)
             .await
             .map_err(|e| ApiError::Internal(format!("threshold recovery failed: {e}")))?;
@@ -1136,6 +1139,23 @@ pub async fn receive_threshold_alert(
             "delivered": report.delivered,
         })))
     }
+}
+
+async fn reporting_server(
+    db: &sea_orm::DatabaseConnection,
+    id_or_name: &str,
+) -> Result<Option<String>, ApiError> {
+    use oxploy_infra::db::entities::server;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    if let Some(found) = server::Entity::find_by_id(id_or_name).one(db).await? {
+        return Ok(Some(found.server_id));
+    }
+    let named = server::Entity::find().filter(server::Column::Name.eq(id_or_name)).all(db).await?;
+    Ok(match named.as_slice() {
+        [only] => Some(only.server_id.clone()),
+        _ => None,
+    })
 }
 
 /// List available notification channel types.

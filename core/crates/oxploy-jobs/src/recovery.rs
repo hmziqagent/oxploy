@@ -913,6 +913,11 @@ pub async fn notify_failed(db: &DatabaseConnection, failed: &[job::Model]) {
             Some(app_name) if event != NotificationEvent::ServerBackup => message.service(app_name),
             _ => message,
         };
+        let message = match failed_job.payload.get("server_id").and_then(serde_json::Value::as_str)
+        {
+            Some(server_id) => message.server(server_id),
+            None => message,
+        };
         crate::notify_event(db, event, message).await;
     }
 }

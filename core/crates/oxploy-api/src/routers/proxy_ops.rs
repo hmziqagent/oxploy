@@ -406,7 +406,8 @@ pub async fn run_version_check(state: &AppState) -> Result<VersionCheckReport, A
                 &name,
                 &current.to_string(),
                 &recommended.to_string(),
-            ),
+            )
+            .server(&key),
         )
         .await;
         told.insert(key, pair);

@@ -591,5 +591,6 @@ async fn notify(
             oxploy_notifications::fanout::server_patch_check_failed_message(name, reason)
         }
     };
+    let message = message.server(&server.server_id);
     notify_event(db, NotificationEvent::ServerUpdatesPending, message).await;
 }
