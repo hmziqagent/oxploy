@@ -14,9 +14,12 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use base64::Engine;
 use common::*;
+use oxploy_infra::db::entities::enums::CertificateType;
 use rsa::pkcs8::{EncodePrivateKey, LineEnding};
 use rsa::signature::{SignatureEncoding, Signer};
+use sea_orm::{ActiveModelTrait as _, Set};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, OnceLock};
 
 const TOPIC: &str = "arn:aws:sns:us-east-1:123456789012:oxploy";
@@ -228,6 +231,19 @@ impl Fixture {
             .collect()
     }
 
+    async fn panel_domain(&self, host: &str, https: bool) {
+        oxploy_infra::db::entities::web_server_settings::ActiveModel {
+            id: Set("default".to_owned()),
+            host: Set(Some(host.to_owned())),
+            https: Set(https),
+            certificate_type: Set(CertificateType::Letsencrypt),
+            ..Default::default()
+        }
+        .insert(&self.cast.state.db)
+        .await
+        .unwrap();
+    }
+
     fn sent(&self) -> usize {
         self.fake.sent.lock().unwrap().len()
     }
@@ -352,6 +368,7 @@ async fn tracked_messages_open_and_click_through_the_tracking_routes() {
         return;
     }
     let fx = Fixture::new().await;
+    fx.panel_domain("panel.example.com", true).await;
     let link = r#"<p><a href="https://example.com/a?x=1&amp;y=2">go</a></p>"#;
     fx.send("a@example.net", link).await;
     let plain = sent_html(&fx.fake.sent.lock().unwrap()[0]);
@@ -363,9 +380,9 @@ async fn tracked_messages_open_and_click_through_the_tracking_routes() {
     fx.settings(json!({"tracking_enabled": true})).await;
     let message = fx.send("b@example.net", link).await;
     let html = sent_html(&fx.fake.sent.lock().unwrap()[1]);
-    let base = "http://localhost:3000/api/v1";
+    let base = "https://panel.example.com/api/v1";
     let click = address_after(&html, &format!("<a href=\"{base}")).replace("&amp;", "&");
-    let open = address_after(&html, &format!("<img src=\"{base}"));
+    let open = address_after(&html, "<img src=\"http://localhost:3000/api/v1");
     assert!(click.starts_with("/app-services/v1/track/click/"), "{html}");
 
     let (status, headers) = follow(&fx, &click).await;
@@ -464,10 +481,10 @@ fn dkim_failure(raw: &[u8], public_key_b64: &str) -> Option<String> {
     }
     let mut signed = String::new();
     for name in tags["h"].split(':') {
-        signed.push_str(&format!("{name}:{}\r\n", value_of(name)?));
+        let _ = write!(signed, "{name}:{}\r\n", value_of(name)?);
     }
     let unsigned = signature.rsplit_once("b=").unwrap().0;
-    signed.push_str(&format!("dkim-signature:{unsigned}b="));
+    let _ = write!(signed, "dkim-signature:{unsigned}b=");
     let der = engine.decode(public_key_b64).unwrap();
     let key = rsa::RsaPublicKey::from_public_key_der(&der).unwrap();
     let bytes = engine.decode(&tags["b"]).unwrap();
@@ -505,4 +522,36 @@ async fn the_dkim_signature_matches_the_message_that_is_sent() {
         assert!(String::from_utf8_lossy(&raw).contains("Content-Type: text/plain; charset=utf-8"));
         assert_eq!(dkim_failure(&raw, public_key), None, "{}", String::from_utf8_lossy(&raw));
     }
+}
+
+#[tokio::test]
+async fn links_are_left_alone_while_the_panel_has_no_public_address() {
+    if skip_without_database().await {
+        return;
+    }
+    let fx = Fixture::new().await;
+    fx.settings(json!({"tracking_enabled": true})).await;
+    fx.send("a@example.net", r#"<a href="https://example.com/a">go</a>"#).await;
+    let html = sent_html(&fx.fake.sent.lock().unwrap()[0]);
+    assert!(html.contains(r#"<a href="https://example.com/a">"#), "{html}");
+    assert!(html.contains("/track/open/") && !html.contains("/track/click/"), "{html}");
+}
+
+#[tokio::test]
+async fn a_link_that_is_not_ascii_redirects_percent_encoded() {
+    if skip_without_database().await {
+        return;
+    }
+    let fx = Fixture::new().await;
+    fx.panel_domain("panel.example.com", false).await;
+    fx.settings(json!({"tracking_enabled": true})).await;
+    fx.send("a@example.net", "<a href=\"https://de.wikipedia.org/wiki/K\u{f6}ln\">go</a>").await;
+    let html = sent_html(&fx.fake.sent.lock().unwrap()[0]);
+    let click = address_after(&html, "<a href=\"http://panel.example.com/api/v1").to_owned();
+
+    let (status, headers) = follow(&fx, &click).await;
+    assert_eq!(status, StatusCode::FOUND, "{click}");
+    assert_eq!(headers["location"], "https://de.wikipedia.org/wiki/K%C3%B6ln");
+    let injected = format!("{click}%0D%0ASet-Cookie:%20a=b");
+    assert_eq!(follow(&fx, &injected).await.0, StatusCode::NOT_FOUND);
 }

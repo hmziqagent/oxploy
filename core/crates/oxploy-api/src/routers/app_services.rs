@@ -764,16 +764,50 @@ pub async fn sdk_send_email(
     send_email_inner(&state, &row, body, false).await
 }
 
-fn tracked_html(state: &AppState, body: &SendEmailBody, token: &str) -> String {
-    let base =
-        format!("{}/api/v1/app-services/v1/track", state.config.admin_url().trim_end_matches('/'));
-    let linked = oxploy_domain::email_links::rewrite_links(&body.html, |target| {
-        holds_link(&body.html, &body.text, target).then(|| {
-            let query: String = url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
-            format!("{base}/click/{token}?url={query}")
-        })
-    });
-    format!(r#"{linked}<img src="{base}/open/{token}" width="1" height="1" alt="" />"#)
+const TRACK: &str = "/api/v1/app-services/v1/track";
+
+fn is_loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => true,
+    }
+}
+
+async fn public_url(state: &AppState) -> Result<Option<String>, ApiError> {
+    let settings =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let host = settings
+        .as_ref()
+        .and_then(|s| s.host.as_deref())
+        .map(oxploy_domain::managed_dns::normalize_host)
+        .filter(|host| !host.is_empty());
+    let serving = oxploy_jobs::proxy_routes::panel_serving_of(settings.as_ref());
+    let scheme = if serving.certificate().is_some() { "https" } else { "http" };
+    let public = |base: &str| url::Url::parse(base).is_ok_and(|url| !is_loopback(&url));
+    Ok(host.map(|host| format!("{scheme}://{host}")).filter(|base| public(base)).or_else(|| {
+        Some(state.config.admin_url().trim_end_matches('/').to_owned()).filter(|base| public(base))
+    }))
+}
+
+async fn tracked_html(
+    state: &AppState,
+    body: &SendEmailBody,
+    token: &str,
+) -> Result<String, ApiError> {
+    let linked = match public_url(state).await? {
+        Some(public) => oxploy_domain::email_links::rewrite_links(&body.html, |target| {
+            holds_link(&body.html, &body.text, target).then(|| {
+                let query: String =
+                    url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+                format!("{public}{TRACK}/click/{token}?url={query}")
+            })
+        }),
+        None => body.html.clone(),
+    };
+    let base = format!("{}{TRACK}", state.config.admin_url().trim_end_matches('/'));
+    Ok(format!(r#"{linked}<img src="{base}/open/{token}" width="1" height="1" alt="" />"#))
 }
 
 fn is_sns_topic_arn(value: &str) -> bool {
@@ -857,7 +891,7 @@ async fn send_email_inner(
 
     let plain_body = if body.text.is_empty() { body.html.clone() } else { body.text.clone() };
     let html_body = if tracking_enabled && !body.html.is_empty() {
-        tracked_html(state, &body, &tracking_token)
+        tracked_html(state, &body, &tracking_token).await?
     } else {
         body.html.clone()
     };
@@ -1264,10 +1298,18 @@ pub async fn track_click(
         .await?
         .ok_or_else(unknown)?;
     let recorded = holds_link(&message.body_html, &message.body_text, &target);
-    let location = header::HeaderValue::from_str(&target).ok().filter(|_| recorded);
-    let location = location.ok_or_else(unknown)?;
+    let location = location_of(&target).filter(|_| recorded).ok_or_else(unknown)?;
     record_tracking(&state, &token, svc::EmailEventKind::Clicked, json!({"url": target})).await;
     Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response())
+}
+
+fn location_of(target: &str) -> Option<header::HeaderValue> {
+    let encoded = if target.bytes().all(|byte| byte.is_ascii_graphic()) {
+        target.to_owned()
+    } else {
+        url::Url::parse(target).ok()?.into()
+    };
+    header::HeaderValue::from_str(&encoded).ok()
 }
 
 fn holds_link(html: &str, text: &str, target: &str) -> bool {
