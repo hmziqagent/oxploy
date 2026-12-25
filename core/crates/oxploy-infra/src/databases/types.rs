@@ -677,7 +677,7 @@ impl Engine {
             Self::Libsql => "ghcr.io/tursodatabase/libsql-server:latest",
             Self::Keydb => "eqalpha/keydb:latest",
             Self::Dragonfly => "docker.dragonflydb.io/dragonflydb/dragonfly:latest",
-            Self::Clickhouse => "clickhouse/clickhouse-server:latest",
+            Self::Clickhouse => "clickhouse/clickhouse-server:latest-alpine",
             Self::Sqlite => "peakimages/sqlite:3.54.1-v0.2.0",
             Self::Valkey => "valkey/valkey:8-alpine",
             Self::Postgis => "postgis/postgis:16-3.4",
