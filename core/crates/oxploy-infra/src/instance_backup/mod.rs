@@ -204,7 +204,11 @@ fn append_dir<W: Write>(
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let name = entry.file_name().into_string().map_err(|name| {
-            refused(format!("the file name {name:?} under {} is not UTF-8", dir.display()))
+            refused(format!(
+                "the file name {} under {} is not UTF-8",
+                name.display(),
+                dir.display()
+            ))
         })?;
         relative.push(name);
         if !left_out(relative, options.include_data_key) {
@@ -466,7 +470,7 @@ fn verify(root: &Path, manifest: &Manifest) -> Result<(), InstanceBackupError> {
     for entry in std::fs::read_dir(root)? {
         let name = entry?.file_name();
         if ![DATA, DUMP, MANIFEST, KEY_ENTRY].iter().any(|known| name == *known) {
-            return Err(refused(format!("the archive holds the unknown entry {name:?}")));
+            return Err(refused(format!("the archive holds the unknown entry {}", name.display())));
         }
     }
     Ok(())

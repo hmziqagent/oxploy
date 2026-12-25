@@ -2758,7 +2758,7 @@ async fn stream_webserver_to_s3(
             data_dir.display()
         )));
     }
-    let database = PanelDatabase::of_the_panel().await.map_err(instance_error)?;
+    let database = PanelDatabase::of_the_panel().await.map_err(|e| instance_error(&e))?;
     let work = data_dir.join(instance_backup::WORK_DIR).join(ulid::Ulid::new().to_string());
     private_fs::create_dir_all(&work).map_err(|e| JobError::Other(e.to_string()))?;
     let outcome = archive_instance(s3, s3_key, job, &data_dir, &work, &database, log).await;
@@ -2768,7 +2768,7 @@ async fn stream_webserver_to_s3(
     outcome
 }
 
-fn instance_error(e: instance_backup::InstanceBackupError) -> JobError {
+fn instance_error(e: &instance_backup::InstanceBackupError) -> JobError {
     JobError::Other(e.to_string())
 }
 
@@ -2785,7 +2785,7 @@ async fn archive_instance(
 
     let dump = work.join("database.dump");
     log.say(format!("Dumping the database {}", database.name())).await;
-    database.dump(&dump).await.map_err(instance_error)?;
+    database.dump(&dump).await.map_err(|e| instance_error(&e))?;
 
     let archive = work.join("archive.tar");
     log.say(format!("Archiving {}", data_dir.display())).await;
@@ -2800,7 +2800,7 @@ async fn archive_instance(
     })
     .await
     .map_err(|e| JobError::Other(format!("the archive task ended: {e}")))?
-    .map_err(instance_error)?;
+    .map_err(|e| instance_error(&e))?;
     log.say(format!(
         "Archived {} files and a database dump of {}",
         manifest.files.len(),
@@ -3030,6 +3030,7 @@ mod schedule_tests {
     ) -> (String, BackupJob) {
         let queued =
             enqueue_backup(db, "/nonexistent", record, "postgres", "pg", "sales", None, actor)
+                .await
                 .unwrap();
         let row = job::Entity::find_by_id(queued.job_id.clone()).one(db).await.unwrap().unwrap();
         (queued.job_id, serde_json::from_value(row.payload).unwrap())

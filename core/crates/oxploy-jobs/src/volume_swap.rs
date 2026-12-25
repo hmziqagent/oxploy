@@ -2,14 +2,14 @@ use std::future::Future;
 
 use crate::{JobError, JobResult};
 
-pub(crate) trait Volumes: Sync {
+pub trait Volumes: Sync {
     fn create(&self, volume: &str) -> impl Future<Output = JobResult<()>> + Send;
     fn remove(&self, volume: &str) -> impl Future<Output = JobResult<()>> + Send;
     fn copy(&self, from: &str, to: &str) -> impl Future<Output = JobResult<()>> + Send;
     fn empty(&self, volume: &str) -> impl Future<Output = JobResult<()>> + Send;
 }
 
-pub(crate) async fn replace_content(
+pub async fn replace_content(
     volumes: &impl Volumes,
     target: &str,
     new: &str,
@@ -57,7 +57,7 @@ pub(crate) async fn replace_content(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::unused_async_trait_impl)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::Mutex;

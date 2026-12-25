@@ -19,8 +19,8 @@ immediately; the execution history lists each run with its status, size and
 time, and the live restore log streams a restore as it happens. Volume backups
 keep the same history (`GET /volume-backups/{id}/executions`).
 
-Each backup writes into a folder of its own, so two schedules on one service
-do not rotate each other's files. Files written by earlier versions into the
+Each backup schedule writes into a folder of its own, so no schedule rotates
+another's files. Files written by earlier versions into the
 shared folder stay listed and restorable; they are rotated only while a single
 database used that folder. A scheduled run still waiting when its schedule is
 turned off is skipped; **Run now** is not.

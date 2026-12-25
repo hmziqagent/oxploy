@@ -121,11 +121,9 @@ impl PanelDatabase {
     }
 
     fn unavailable(&self, program: &str, e: &std::io::Error) -> InstanceBackupError {
-        let searched = self
-            .searched
-            .as_deref()
-            .map(|reason| format!("; no database container was found ({reason})"))
-            .unwrap_or_default();
+        let searched = self.searched.as_deref().map_or_else(String::new, |reason| {
+            format!("; no database container was found ({reason})")
+        });
         refused(format!("{program} could not be run: {e}{searched}"))
     }
 

@@ -94,7 +94,7 @@ fn a_damaged_archive_is_refused() {
     assert!(refusal(&cut, &tmp.path().join("s1")).contains("cut short"));
 
     let changed = tmp.path().join("changed.tar");
-    let mut other = bytes.clone();
+    let mut other = bytes;
     let at = other.windows(12).position(|window| window == b"certificates").unwrap();
     other[at] = b'C';
     std::fs::write(&changed, other).unwrap();
@@ -266,7 +266,7 @@ async fn a_restore_is_refused_while_the_panel_is_connected() {
 
     assert!(error.contains("stop the panel"), "{error}");
     assert_nothing_changed(&target);
-    assert_eq!(names_like(&target.admin, &target.name).await, [target.name.clone()]);
+    assert_eq!(names_like(&target.admin, &target.name).await, std::slice::from_ref(&target.name));
     panel.close().await.unwrap();
     drop_all(&target).await;
 }
@@ -282,7 +282,7 @@ async fn a_dump_that_cannot_be_read_back_changes_nothing() {
 
     assert!(error.contains("pg_restore"), "{error}");
     assert_nothing_changed(&target);
-    assert_eq!(names_like(&target.admin, &target.name).await, [target.name.clone()]);
+    assert_eq!(names_like(&target.admin, &target.name).await, std::slice::from_ref(&target.name));
     assert!(has_marker(&target.options.database_url).await);
     drop_all(&target).await;
 }

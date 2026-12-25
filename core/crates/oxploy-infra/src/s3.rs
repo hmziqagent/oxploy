@@ -1264,7 +1264,7 @@ pub struct LocalUploader {
 }
 
 impl LocalUploader {
-    async fn ensure_open(&mut self) -> Result<(), S3Error> {
+    fn ensure_open(&mut self) -> Result<(), S3Error> {
         if self.file.is_some() {
             return Ok(());
         }
@@ -1289,7 +1289,7 @@ impl LocalUploader {
     /// When the chunk cannot be written.
     pub async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), S3Error> {
         use tokio::io::AsyncWriteExt as _;
-        self.ensure_open().await?;
+        self.ensure_open()?;
         let Some(file) = self.file.as_mut() else {
             return Err(S3Error::BodyReadError(format!(
                 "local object {}: upload not open",
@@ -1310,7 +1310,7 @@ impl LocalUploader {
     /// When the object cannot be completed.
     pub async fn finish(mut self) -> Result<u64, S3Error> {
         use tokio::io::AsyncWriteExt as _;
-        self.ensure_open().await?;
+        self.ensure_open()?;
         if let Some(mut file) = self.file.take() {
             file.flush()
                 .await

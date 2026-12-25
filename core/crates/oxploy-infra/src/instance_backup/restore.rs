@@ -161,10 +161,8 @@ async fn restore_from(
         let applied = apply_files(&unpacked.files, &options.data_dir, &kept)?;
         let replaced = applied.kept.clone();
         let left = applied.left.clone();
-        let written = match &key {
-            Some(key) => write_key(&options.data_dir, &kept, key),
-            None => Ok(false),
-        };
+        let written =
+            key.as_ref().map_or(Ok(false), |key| write_key(&options.data_dir, &kept, key));
         let swapped = match (&written, &loaded) {
             (Ok(_), Some(beside)) => database.swap(&admin, beside, tag).await,
             _ => Ok(None),

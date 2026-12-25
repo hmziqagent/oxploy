@@ -8,6 +8,7 @@ use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_infra;
 use oxploy_test_support::skip_without_database;
+use serde_json::json;
 
 const AUTH_TOKEN: &str = "test-session-token-for-integration-tests";
 
@@ -102,10 +103,6 @@ async fn make_state() -> AppState {
     AppState::new_test(db)
 }
 
-/// P08.S03, BAK-016: a backup created with no destination and no inline
-/// credentials is local: it answers with an empty destination and lists
-/// no files from its empty local store.
-
 async fn json_of(
     state: &AppState,
     method: &str,
@@ -121,7 +118,6 @@ async fn the_runs_of_a_volume_backup_are_listed() {
     if skip_without_database().await {
         return;
     }
-    use serde_json::json;
     let state = make_state().await;
     let (status, destination) = json_of(
         &state,
@@ -169,7 +165,6 @@ async fn a_promotion_bundle_carries_no_variable_in_clear() {
     if skip_without_database().await {
         return;
     }
-    use serde_json::json;
     let state = make_state().await;
     let (status, server) = json_of(
         &state,
@@ -215,18 +210,4 @@ async fn a_promotion_bundle_carries_no_variable_in_clear() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{imported}");
-}
-
-#[tokio::test]
-async fn a_service_holds_one_schedule() {
-    if skip_without_database().await {
-        return;
-    }
-    let state = make_state().await;
-    let body = serde_json::json!({"service_type": "web-server", "service_id": ""});
-    let (status, first) = json_of(&state, "POST", "/backups", body.clone()).await;
-    assert_eq!(status, StatusCode::OK, "{first}");
-    let (status, second) = json_of(&state, "POST", "/backups", body).await;
-    assert_ne!(status, StatusCode::OK, "{second}");
-    println!("SECOND {status} {second}");
 }
