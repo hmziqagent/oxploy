@@ -163,7 +163,6 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_DNS_API_BASE | https://api.cloudflare.com/client/v4 | Base URL of the Cloudflare API for DNS records and tunnels, or of a stand-in in tests (state.rs; managed_dns router) |
 | OXPLOY_TAILSCALE_BIN | tailscale | Tailscale CLI command the server delivery check runs for a Tailscale Funnel connector, or a stand-in in tests (delivery router) |
 | OXPLOY_NGROK_API_BASE | http://127.0.0.1:4040 | Base URL of the ngrok local agent API the server delivery check reads for an ngrok connector, or a stand-in in tests (delivery router) |
-| OXPLOY_AI_PR_ENDPOINT | unset (the pull request is only recorded) | Address AI workflow runs post a pull request to (state.rs; ai_agents router) |
 | OXPLOY_SES_API_BASE | unset (AWS regional SES endpoint) | Base URL of the SES v2 API for sending transactional email, or of a stand-in in tests (state.rs; app_services router) |
 | OXPLOY_NPM_UPSTREAM_URL | https://registry.npmjs.org | Base URL of the npm upstream the registry proxies when its settings row is first made (npm_registry router) |
 | PATH | unset (not passed to plugin child processes) | Process path the panel inherits, passed to plugin child processes when set (plugins router) |

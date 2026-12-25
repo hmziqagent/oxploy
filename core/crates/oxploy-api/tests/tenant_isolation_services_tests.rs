@@ -2,8 +2,8 @@
 mod common;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
+use common::agent::{Fake, add_provider, ended, event, github_source};
 use common::*;
 use oxploy_infra::db::entities::enums::{GitProviderType, SourceTypeCompose};
 use sea_orm::{ActiveModelTrait, EntityTrait, Set};
@@ -470,54 +470,41 @@ async fn audit_entries_carry_and_show_only_their_organization() {
     expect(&c.state, "GET", &uri, OWNER2, None, StatusCode::NOT_FOUND).await;
 }
 
-async fn pr_host() -> (String, Arc<AtomicUsize>) {
-    let hits = Arc::new(AtomicUsize::new(0));
-    let counted = hits.clone();
-    let app = axum::Router::new().route(
-        "/pulls",
-        axum::routing::post(move || {
-            let counted = counted.clone();
-            async move {
-                counted.fetch_add(1, Ordering::SeqCst);
-                axum::Json(json!({ "pull_request_url": "https://git.test/pr/1" }))
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{address}/pulls"), hits)
-}
-
 #[tokio::test]
 async fn a_request_cannot_choose_where_a_workflow_posts() {
     if skip_without_database().await {
         return;
     }
-    let mut c = cast().await;
-    let (url, hits) = pr_host().await;
+    let c = cast().await;
+    let fake = Fake::start().await;
+    let chosen = Fake::start().await;
+    add_provider(&c, &fake, "openai_compatible").await;
+    github_source(&c, &fake, &c.app_p1_e1).await;
+    let url = chosen.url.as_str();
+    let named = json!({ "fake_git_url": url, "github_url": url, "api_base_url": url });
     let workflows = format!("/projects/{}/ai-agents/workflows", c.p1);
     let workflow = json!({
         "name": "fix",
         "trigger_kind": "manual",
         "budget_cents": 100,
         "tool_allowlist": ["open_pr"],
-        "trigger_config_json": { "fake_git_url": url },
+        "trigger_config_json": named,
     });
     let workflow = owned(&c.state, &c.owner1_token, &workflows, workflow).await;
     let runs = format!("{workflows}/{}/runs", id_of(&workflow, "id"));
+    let mut event = event();
+    event["fake_git_url"] = json!(url);
+    event["github_url"] = json!(url);
     let body = json!({
         "requested_tool": "open_pr",
         "fake_git_url": url,
-        "event": { "kind": "manual", "fake_git_url": url },
+        "event": event,
     });
-    owned(&c.state, &c.owner1_token, &runs, body).await;
-    assert_eq!(hits.load(Ordering::SeqCst), 0, "a request chose the address");
-
-    c.state.set_ai_pr_endpoint(url);
-    let run = owned(&c.state, &c.owner1_token, &runs, json!({ "requested_tool": "open_pr" })).await;
-    assert_eq!(run["pr_url"], "https://git.test/pr/1", "{run}");
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let run = owned(&c.state, &c.owner1_token, &runs, body).await;
+    let run = ended(&c, &id_of(&run, "id")).await;
+    assert_eq!(run["status"], "completed", "{run}");
+    assert_eq!(fake.writes().len(), 4, "{run}");
+    assert!(chosen.seen().is_empty(), "a request chose the address");
 }
 
 #[tokio::test]

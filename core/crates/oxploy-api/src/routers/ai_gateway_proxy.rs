@@ -168,6 +168,36 @@ fn upstream_url(base: &str, endpoint: Endpoint) -> String {
     }
 }
 
+fn provider_client(
+    provider: &ai_gateway_provider::Model,
+    url: &str,
+) -> Result<reqwest::Client, ApiError> {
+    outbound::check_url(url).map_err(|why| {
+        ApiError::BadRequest(format!("the provider's api_base_url is refused: {why}"))
+    })?;
+    let redirects = if provider.kind == ANTHROPIC_KIND { 0 } else { 5 };
+    outbound::guarded_client(
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(600)),
+        redirects,
+    )
+    .map_err(|e| ApiError::Internal(format!("provider client: {e}")))
+}
+
+fn authorize(
+    request: reqwest::RequestBuilder,
+    endpoint: Endpoint,
+    provider_key: &str,
+    version: &str,
+) -> reqwest::RequestBuilder {
+    if endpoint.anthropic() {
+        request.header("x-api-key", provider_key).header("anthropic-version", version)
+    } else {
+        request.bearer_auth(provider_key)
+    }
+}
+
 fn max_output(body: &Value, endpoint: Endpoint) -> i64 {
     if matches!(endpoint, Endpoint::Embeddings | Endpoint::CountTokens) {
         return 0;
@@ -204,7 +234,7 @@ impl Call {
         let billed = status.is_success() && self.endpoint != Endpoint::CountTokens;
         let charge = svc::Charge {
             project_id: self.project_id.clone(),
-            key_id: self.key_id.clone(),
+            key_id: Some(self.key_id.clone()),
             provider_id: self.provider_id.clone(),
             model: model.to_owned(),
             endpoint: self.endpoint.path().to_owned(),
@@ -441,31 +471,16 @@ async fn proxy(state: AppState, headers: HeaderMap, endpoint: Endpoint, mut body
     }
 
     let url = upstream_url(&provider.api_base_url, endpoint);
-    outbound::check_url(&url).map_err(|why| {
-        ApiError::BadRequest(format!("the provider's api_base_url is refused: {why}"))
-    })?;
-    let redirects = if provider.kind == ANTHROPIC_KIND { 0 } else { 5 };
-    let client = outbound::guarded_client(
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(600)),
-        redirects,
-    )
-    .map_err(|e| ApiError::Internal(format!("provider client: {e}")))?;
+    let client = provider_client(&provider, &url)?;
+    let version =
+        headers.get("anthropic-version").and_then(|v| v.to_str().ok()).unwrap_or(ANTHROPIC_VERSION);
     let prepared = |body: &Value| {
-        let request = client.post(&url).json(body);
-        if !endpoint.anthropic() {
-            return request.bearer_auth(&provider_key);
-        }
-        let version = headers
-            .get("anthropic-version")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or(ANTHROPIC_VERSION);
-        let mut request =
-            request.header("x-api-key", &provider_key).header("anthropic-version", version);
-        for beta in headers.get_all("anthropic-beta") {
-            if let Ok(beta) = beta.to_str() {
-                request = request.header("anthropic-beta", beta);
+        let mut request = authorize(client.post(&url).json(body), endpoint, &provider_key, version);
+        if endpoint.anthropic() {
+            for beta in headers.get_all("anthropic-beta") {
+                if let Ok(beta) = beta.to_str() {
+                    request = request.header("anthropic-beta", beta);
+                }
             }
         }
         request
@@ -603,4 +618,205 @@ pub async fn v1_count_tokens(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     anthropic(state, headers, Endpoint::CountTokens, body).await
+}
+/// The provider and model a panel job asks, with the provider's key.
+pub(crate) struct Model {
+    provider: ai_gateway_provider::Model,
+    key: String,
+    endpoint: Endpoint,
+    pub(crate) name: String,
+}
+
+/// What the model answered and what it cost.
+pub(crate) struct Completion {
+    pub(crate) text: String,
+    pub(crate) cut_off: bool,
+    pub(crate) model: String,
+    pub(crate) usage: Usage,
+    pub(crate) reported: bool,
+    /// `None` when the model has no price in the table.
+    pub(crate) cost_micro_usd: Option<i64>,
+}
+
+impl Model {
+    /// The provider the gateway would take for a chat call in this project,
+    /// and `wanted` or else its default model.
+    pub(crate) async fn of_project(
+        state: &AppState,
+        project_id: &str,
+        wanted: Option<&str>,
+    ) -> Result<Self, String> {
+        let providers = svc::list_providers(&state.db, project_id)
+            .await
+            .map_err(|e| format!("the AI gateway providers could not be read: {e}"))?;
+        let provider = pick_provider(providers, Endpoint::ChatCompletions).map_err(|_| {
+            "this project has no enabled AI gateway provider; add one under AI gateway".to_owned()
+        })?;
+        let name = wanted.unwrap_or(&provider.default_model).trim().to_owned();
+        if name.is_empty() {
+            return Err("no model is named: set trigger_config_json.model or a default model on \
+                        the AI gateway provider"
+                .to_owned());
+        }
+        let key = crate::crypto::decrypt_value(
+            state.encryption_key.as_deref(),
+            &provider.api_key_encrypted,
+        )
+        .map_err(|_| "the AI gateway provider's key cannot be decrypted".to_owned())?;
+        let endpoint = if provider.kind == ANTHROPIC_KIND {
+            Endpoint::Messages
+        } else {
+            Endpoint::ChatCompletions
+        };
+        Ok(Self { provider, key, endpoint, name })
+    }
+
+    pub(crate) fn provider_name(&self) -> &str {
+        &self.provider.name
+    }
+
+    fn price(&self) -> Price {
+        price_for(&self.name, self.endpoint.anthropic())
+    }
+
+    pub(crate) fn has_listed_price(&self) -> bool {
+        matches!(self.price(), Price::Listed(_))
+    }
+
+    /// The most a call can cost in micro-dollars, taking every byte of the
+    /// prompt for a token. A model without a listed price is taken at the
+    /// rate the gateway reserves for it.
+    pub(crate) fn highest_cost(&self, prompt_bytes: usize, max_output: i64) -> i64 {
+        let input = i64::try_from(prompt_bytes).unwrap_or(i64::MAX);
+        self.price().cost_micro(&Usage { input, output: max_output, ..Usage::default() }, false)
+    }
+
+    /// Ask once, and record the usage as the gateway records its calls.
+    pub(crate) async fn complete(
+        &self,
+        state: &AppState,
+        system: &str,
+        user: &str,
+        max_output: i64,
+    ) -> Result<Completion, String> {
+        let url = upstream_url(&self.provider.api_base_url, self.endpoint);
+        let client =
+            provider_client(&self.provider, &url).map_err(|e| super::agent_run::said(&e))?;
+        let body = if self.endpoint.anthropic() {
+            json!({
+                "model": self.name,
+                "max_tokens": max_output,
+                "system": system,
+                "messages": [{"role": "user", "content": user}],
+            })
+        } else {
+            let limit = if url.starts_with("https://api.openai.com/") {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            json!({
+                "model": self.name,
+                limit: max_output,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+            })
+        };
+        let request =
+            authorize(client.post(&url).json(&body), self.endpoint, &self.key, ANTHROPIC_VERSION);
+        let answer = request
+            .send()
+            .await
+            .map_err(|e| format!("the provider request failed: {}", e.without_url()))?;
+        let status = answer.status();
+        let bytes = answer
+            .bytes()
+            .await
+            .map_err(|e| format!("the provider's answer was cut off: {}", e.without_url()))?;
+        if !status.is_success() {
+            self.record(state, &self.name, Usage::default(), 0, "none", status.as_u16()).await;
+            let mut said = String::from_utf8_lossy(&bytes).into_owned();
+            if !self.key.is_empty() {
+                said = said.replace(&self.key, "[redacted]");
+            }
+            let said: String = said.chars().take(300).collect();
+            return Err(format!("the provider answered {}: {said}", status.as_u16()));
+        }
+        let parsed: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "the provider did not answer JSON".to_owned())?;
+        let (text, stop) = if self.endpoint.anthropic() {
+            let text = parsed
+                .get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<String>();
+            (text, parsed.get("stop_reason").and_then(Value::as_str))
+        } else {
+            let text = parsed
+                .pointer("/choices/0/message/content")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            (text, parsed.pointer("/choices/0/finish_reason").and_then(Value::as_str))
+        };
+        let cut_off = matches!(stop, Some("max_tokens" | "length"));
+        let mut usage = Usage::default();
+        let reported = parsed.get("usage").filter(|u| u.is_object());
+        if let Some(reported) = reported {
+            usage.merge(reported);
+        } else {
+            usage.input = estimate_tokens(system.len() + user.len());
+            usage.output = estimate_tokens(text.len());
+        }
+        let model = parsed.get("model").and_then(Value::as_str).unwrap_or(&self.name).to_owned();
+        let price = match price_for(&model, self.endpoint.anthropic()) {
+            listed @ Price::Listed(_) => listed,
+            _ => self.price(),
+        };
+        let cost = matches!(price, Price::Listed(_)).then(|| price.cost_micro(&usage, false));
+        let source = match (cost, reported) {
+            (None, _) => "unknown",
+            (Some(_), None) => "estimated",
+            (Some(_), Some(_)) => price.source(),
+        };
+        self.record(state, &model, usage, cost.unwrap_or(0), source, status.as_u16()).await;
+        Ok(Completion {
+            text,
+            cut_off,
+            model,
+            usage,
+            reported: reported.is_some(),
+            cost_micro_usd: cost,
+        })
+    }
+
+    async fn record(
+        &self,
+        state: &AppState,
+        model: &str,
+        usage: Usage,
+        cost_micro_usd: i64,
+        price_source: &'static str,
+        status: u16,
+    ) {
+        let charge = svc::Charge {
+            project_id: self.provider.project_id.clone(),
+            key_id: None,
+            provider_id: self.provider.id.clone(),
+            model: model.to_owned(),
+            endpoint: self.endpoint.path().to_owned(),
+            usage,
+            cost_micro_usd,
+            price_source,
+            status_code: i32::from(status),
+        };
+        if let Err(error) = svc::settle(&state.db, "", charge).await {
+            tracing::error!(%error, "could not record AI usage");
+        }
+    }
 }

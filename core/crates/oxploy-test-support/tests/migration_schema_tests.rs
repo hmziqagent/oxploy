@@ -302,6 +302,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         setup_token::Entity,
         slack::Entity,
         ssh_key::Entity,
+        sso_email_match::Entity,
         sso_provider::Entity,
         step_up_grant::Entity,
         tag::Entity,

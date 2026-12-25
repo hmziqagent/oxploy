@@ -88,7 +88,6 @@ pub struct AppState {
     /// local fake SES endpoint in tests.
     ses_api_base: Option<String>,
     sns_api_base: Option<String>,
-    ai_pr_endpoint: Option<String>,
     /// Domain Connect settings resolved at startup from
     /// `OXPLOY_DOMAIN_CONNECT_*`, or set for a test: `None` when not
     /// configured, `Err` with the reason when set up wrong.
@@ -165,10 +164,6 @@ impl AppState {
             scheduler: None,
             encryption_key,
             local_docker: None,
-            ai_pr_endpoint: std::env::var("OXPLOY_AI_PR_ENDPOINT")
-                .ok()
-                .map(|url| url.trim().to_owned())
-                .filter(|url| !url.is_empty()),
             dns_api_base: std::env::var("OXPLOY_DNS_API_BASE")
                 .ok()
                 .map(|base| base.trim().trim_end_matches('/').to_owned())
@@ -226,17 +221,6 @@ impl AppState {
     /// `server_id` resolution.
     pub fn set_local_docker(&mut self, docker: DockerClient) {
         self.local_docker = Some(docker);
-    }
-
-    /// Send the pull requests of AI workflow runs to a stand-in host.
-    pub fn set_ai_pr_endpoint(&mut self, url: impl Into<String>) {
-        self.ai_pr_endpoint = Some(url.into());
-    }
-
-    /// Where AI workflow runs post a pull request, when one is configured.
-    #[must_use]
-    pub fn ai_pr_endpoint(&self) -> Option<&str> {
-        self.ai_pr_endpoint.as_deref()
     }
 
     /// Override where DNS provider calls go, for a stand-in Cloudflare in

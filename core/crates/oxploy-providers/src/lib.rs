@@ -22,7 +22,7 @@ pub use bitbucket::{APP_PASSWORD_DEPRECATION, BitbucketClient, CLONE_TOKEN_USER}
 pub use connection::{ConnectionFailure, Refusal};
 pub use error::{ProviderError, reqwest_to_provider_error};
 pub use gitea::GiteaClient;
-pub use github::GitHubClient;
+pub use github::{GitHubClient, Proposal};
 pub use github_app::{AppPermissions, ManifestApp, REQUIRED_PERMISSIONS};
 pub use gitlab::GitLabClient;
 pub use registry::RegistryClient;
