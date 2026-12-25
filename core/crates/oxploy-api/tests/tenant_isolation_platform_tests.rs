@@ -112,6 +112,10 @@ async fn cluster_and_swarm_stay_on_the_callers_servers() {
             ("POST", "/swarm/configs", Some(json!({"name": "c", "data": "eA=="}))),
             ("GET", "/swarm/configs/x", None),
             ("DELETE", "/swarm/configs/x", None),
+            ("PATCH", "/swarm/secrets/x", Some(json!({"labels": {}}))),
+            ("POST", "/swarm/secrets/x/rotate", Some(json!({"data": "eA=="}))),
+            ("PATCH", "/swarm/configs/x", Some(json!({"labels": {}}))),
+            ("POST", "/swarm/configs/x/rotate", Some(json!({"data": "eA=="}))),
         ] {
             let uri = format!("{path}{server}");
             refused(&t.state, method, &uri, &t.a.token, body).await;
@@ -792,6 +796,28 @@ async fn server_scoped_routes_refuse_the_other_organizations_server() {
         ("GET", "/security/updates", None),
         ("GET", "/security/activity", None),
         ("GET", "/processes", None),
+        ("GET", "/logs/units", None),
+        ("GET", "/logs?unit=ssh.service", None),
+        ("POST", "/containers/actions", Some(json!({"action": "start_all"}))),
+        ("PUT", "/security/fail2ban", Some(json!({"bantime": 60, "findtime": 60}))),
+        ("POST", "/security/fail2ban/enabled", Some(json!({"enabled": true}))),
+        ("POST", "/security/fail2ban/ban", Some(json!({"jail": "sshd", "ip": "192.0.2.9"}))),
+        ("POST", "/security/fail2ban/unban", Some(json!({"jail": "sshd", "ip": "192.0.2.9"}))),
+        (
+            "PUT",
+            "/security/ssh/settings",
+            Some(json!({"password_authentication": false, "permit_root_login": "no"})),
+        ),
+        ("DELETE", "/security/ssh/authorized-keys/x", None),
+        ("POST", "/security/updates/package", Some(json!({"package": "curl"}))),
+        ("POST", "/security/updates/all", None),
+        ("GET", "/security/updates/automatic", None),
+        ("PUT", "/security/updates/automatic", Some(json!({"enabled": true}))),
+        ("POST", "/security/reboot", Some(json!({"confirm": true}))),
+        ("GET", "/security/jobs/x/logs", None),
+        ("GET", "/security/terminal", None),
+        ("PUT", "/security/terminal", Some(json!({"enabled": false}))),
+        ("POST", "/security/sessions/x/disconnect", Some(json!({}))),
     ] {
         let text = body.map(|value: Value| value.to_string());
         let uri = format!("{theirs}{path}");
@@ -935,4 +961,36 @@ async fn forward_auth_takes_only_its_organizations_certificate_and_provider() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
         assert!(value.to_string().contains(label), "{value}");
     }
+}
+
+#[tokio::test]
+async fn applying_a_stored_placement_checks_each_server() {
+    if skip_without_database().await {
+        return;
+    }
+    let t = tenants().await;
+    let mut application: oxploy_infra::db::entities::application::ActiveModel =
+        oxploy_infra::db::entities::application::Entity::find_by_id(t.a.application.clone())
+            .one(&t.state.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+    application.docker_image = Set(Some("nginx:1".to_owned()));
+    application.update(&t.state.db).await.unwrap();
+    oxploy_infra::db::entities::service_placement::ActiveModel {
+        id: Set(ulid::Ulid::new().to_string()),
+        application_id: Set(t.a.application.clone()),
+        service_name: Set("web".to_owned()),
+        servers: Set(json!([{"server_id": t.b.server, "replicas": 1, "weight": 1}])),
+        desired_replicas: Set(1),
+        strategy: Set("spread".to_owned()),
+        created_at: Set(0),
+        updated_at: Set(0),
+    }
+    .insert(&t.state.db)
+    .await
+    .unwrap();
+    let uri = format!("/applications/{}/placement/apply", t.a.application);
+    refused(&t.state, "POST", &uri, &t.a.token, Some(json!({}))).await;
 }
