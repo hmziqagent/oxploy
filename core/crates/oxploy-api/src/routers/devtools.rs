@@ -249,6 +249,8 @@ pub async fn capture_screenshot_handler(
             "url must be an http or https address without credentials".to_owned(),
         ));
     }
+    oxploy_infra::outbound::check_url(&url)
+        .map_err(|why| ApiError::BadRequest(format!("url is refused: {why}")))?;
     let ctx = state.resolve_server(deployment.server_id.as_deref()).await?;
     let row = oxploy_jobs::devtools::capture_screenshot(
         &state.db,

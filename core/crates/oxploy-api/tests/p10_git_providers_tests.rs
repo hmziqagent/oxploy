@@ -6403,3 +6403,38 @@ async fn azure_push_deploys_by_branch_watch_path_and_password() {
         assert!(!serde_json::to_string(&job.payload).unwrap().contains("az-secret-token"));
     }
 }
+
+#[tokio::test]
+async fn a_screenshot_of_a_refused_address_is_not_taken() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let app = make_project_env_app(&state, "shot-app").await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "POST", &format!("/applications/{app}/deploy"), Some(json!({})))
+            .await;
+    assert!(status.is_success(), "{value}");
+    let deployment = oxploy_infra::db::entities::deployment::Entity::find()
+        .filter(oxploy_infra::db::entities::deployment::Column::ApplicationId.eq(app.as_str()))
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/deployments/{}/screenshot", deployment.deployment_id),
+        Some(json!({"url": "http://169.254.169.254/latest/meta-data/"})),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    let rows = oxploy_infra::db::entities::deployment_screenshot::Entity::find()
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(rows.is_empty(), "a screenshot was started: {rows:?}");
+}
