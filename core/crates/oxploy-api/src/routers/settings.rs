@@ -2599,6 +2599,8 @@ pub async fn read_stats(
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
 pub struct UpdateLogCleanupRequest {
+    /// When the access log of this host is emptied, after traffic analytics
+    /// read it. Empty turns the cleanup off.
     pub cron_expression: String,
 }
 
@@ -2619,14 +2621,27 @@ pub async fn update_log_cleanup(
     Json(body): Json<UpdateLogCleanupRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let settings = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?
-        .ok_or_else(|| ApiError::NotFound("web server settings not found".into()))?;
-
-    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = settings.into();
-    active.log_cleanup_cron = sea_orm::Set(Some(body.cron_expression.clone()));
+    let cron = body.cron_expression.trim();
+    oxploy_jobs::scheduler::validate_cron_expression(cron)
+        .map_err(|reason| crate::routers::field_validation_error("cron_expression", reason))?;
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing
+        .map_or_else(
+            || oxploy_infra::db::entities::web_server_settings::ActiveModel {
+                id: sea_orm::Set("default".to_owned()),
+                ..Default::default()
+            },
+            Into::into,
+        );
+    active.log_cleanup_cron = sea_orm::Set((!cron.is_empty()).then(|| cron.to_owned()));
     use sea_orm::ActiveModelTrait;
-    active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    if creating {
+        active.insert(&state.db).await?;
+    } else {
+        active.update(&state.db).await?;
+    }
 
     Ok(Json(serde_json::json!({ "status": "ok" })))
 }
@@ -2648,8 +2663,9 @@ pub async fn get_log_cleanup_status(
     auth.require_admin()?;
     let settings =
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
-    let active = settings.as_ref().is_some_and(|s| s.enable_docker_cleanup);
-    let cron = settings.and_then(|s| s.log_cleanup_cron).unwrap_or_else(|| "0 3 * * *".to_string());
+    let kept = settings.and_then(|s| s.log_cleanup_cron).filter(|cron| !cron.trim().is_empty());
+    let active = kept.is_some();
+    let cron = kept.unwrap_or_else(|| "0 3 * * *".to_string());
     Ok(Json(serde_json::json!({
         "active": active,
         "cron": cron
@@ -2715,6 +2731,30 @@ pub async fn reload_server(
     ))
 }
 
+/// The server of a cleanup that deletes data.
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
+pub struct ConfirmedServerQuery {
+    /// Target server ID (absent, empty or `local` selects the local daemon).
+    pub server_id: Option<String>,
+    /// Has to be `true`: volumes that no container uses are deleted with their data.
+    pub confirm: Option<bool>,
+}
+
+impl ConfirmedServerQuery {
+    fn require_confirm(&self) -> Result<(), ApiError> {
+        if self.confirm == Some(true) {
+            Ok(())
+        } else {
+            Err(crate::routers::field_validation_error(
+                "confirm",
+                "send confirm=true: volumes that no container uses are deleted with their data"
+                    .to_owned(),
+            ))
+        }
+    }
+}
+
 /// Remove unused Docker images while preserving retained rollback images.
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -2753,16 +2793,17 @@ pub async fn clean_unused_images(
     path = "/settings/clean-unused-volumes",
     operation_id = "settings_clean_unused_volumes",
     tag = "settings",
-    params(ServerQuery),
+    params(ConfirmedServerQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn clean_unused_volumes(
     auth: AuthUser,
-    Query(server): Query<ServerQuery>,
+    Query(server): Query<ConfirmedServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    server.require_confirm()?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let prune_res = ctx.docker().prune_volumes().await;
     ctx.close().await;
@@ -2831,16 +2872,17 @@ pub async fn clean_docker_builder(
     path = "/settings/clean-docker-prune",
     operation_id = "settings_clean_docker_prune",
     tag = "settings",
-    params(ServerQuery),
+    params(ConfirmedServerQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn clean_docker_prune(
     auth: AuthUser,
-    Query(server): Query<ServerQuery>,
+    Query(server): Query<ConfirmedServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    server.require_confirm()?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut total_reclaimed: i64 = 0;
     if let Ok(r) =
@@ -2872,16 +2914,17 @@ pub async fn clean_docker_prune(
     path = "/settings/clean-all",
     operation_id = "settings_clean_all",
     tag = "settings",
-    params(ServerQuery),
+    params(ConfirmedServerQuery),
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn clean_all(
     auth: AuthUser,
-    Query(server): Query<ServerQuery>,
+    Query(server): Query<ConfirmedServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    server.require_confirm()?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut results = serde_json::Map::new();
 

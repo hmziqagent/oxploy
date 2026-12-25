@@ -34,6 +34,7 @@ pub mod git_token;
 pub mod github_app;
 mod instance;
 pub mod job;
+pub mod log_cleanup;
 pub mod monitoring;
 pub mod observability;
 pub mod preset;

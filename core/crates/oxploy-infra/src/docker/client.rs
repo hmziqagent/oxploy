@@ -3039,6 +3039,7 @@ impl DockerClient {
         &self,
         since_secs: u64,
         limit: usize,
+        hide_health_checks: bool,
     ) -> Result<Vec<bollard::models::EventMessage>, InfraError> {
         use futures_util::StreamExt;
 
@@ -3055,6 +3056,7 @@ impl DockerClient {
         let mut events = Vec::new();
         while let Some(item) = stream.next().await {
             match item {
+                Ok(event) if hide_health_checks && is_health_check_event(&event) => {}
                 Ok(event) => {
                     if events.len() < limit {
                         events.push(event);
@@ -3303,6 +3305,13 @@ impl AttachedContainer {
     pub async fn cleanup(self) {
         let _ = self.docker.remove_container(&self.container_id, true).await;
     }
+}
+
+fn is_health_check_event(event: &bollard::models::EventMessage) -> bool {
+    event
+        .action
+        .as_deref()
+        .is_some_and(|action| action.starts_with("exec_") || action.starts_with("health_status"))
 }
 
 #[cfg(test)]

@@ -1443,9 +1443,9 @@ export const dockerApi = {
 		apiFetch<Record<string, unknown>>(`/docker/containers/${id}`),
 
 	// plan task 5 — Events / Disk Usage / Health tabs
-	events: (sinceSecs = 300, limit = 100) =>
+	events: (sinceSecs = 300, limit = 100, hideHealthChecks = true) =>
 		apiFetch<{ events: Record<string, unknown>[]; count: number }>(
-			`/docker/events?since=${sinceSecs}&limit=${limit}`,
+			`/docker/events?since=${sinceSecs}&limit=${limit}${hideHealthChecks ? "" : "&hide_health_checks=false"}`,
 		),
 
 	health: () => apiFetch<{ healthy: boolean; version: string | null }>("/docker/health"),
@@ -3357,13 +3357,13 @@ export const serverSettingsApi = {
 		apiFetch<Record<string, unknown>>("/settings/clean-unused-images", { method: "POST" }),
 
 	cleanUnusedVolumes: () =>
-		apiFetch<Record<string, unknown>>("/settings/clean-unused-volumes", { method: "POST" }),
+		apiFetch<Record<string, unknown>>("/settings/clean-unused-volumes?confirm=true", { method: "POST" }),
 
 	cleanDockerBuilder: () =>
 		apiFetch<Record<string, unknown>>("/settings/clean-docker-builder", { method: "POST" }),
 
 	cleanDockerPrune: () =>
-		apiFetch<Record<string, unknown>>("/settings/clean-docker-prune", { method: "POST" }),
+		apiFetch<Record<string, unknown>>("/settings/clean-docker-prune?confirm=true", { method: "POST" }),
 
 	updateDockerCleanup: (enabled: boolean) =>
 		apiFetch<{ ok: boolean }>("/settings/update-docker-cleanup", {
