@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::significant_drop_tightening
+)]
 //! AI gateway limits (AIX-011) and the Anthropic Messages API (AIX-010).
 
 mod common;
@@ -9,6 +14,7 @@ use common::*;
 use futures_util::StreamExt;
 use oxploy_infra::db::entities::{ai_gateway_key, ai_gateway_provider, ai_gateway_usage};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -24,13 +30,14 @@ struct Fake {
 }
 
 fn sse(events: &[Value]) -> String {
-    events
-        .iter()
-        .map(|e| {
-            let name = e["type"].as_str().map(|t| format!("event: {t}\n")).unwrap_or_default();
-            format!("{name}data: {e}\n\n")
-        })
-        .collect()
+    let mut text = String::new();
+    for event in events {
+        if let Some(name) = event["type"].as_str() {
+            let _ = writeln!(text, "event: {name}");
+        }
+        let _ = writeln!(text, "data: {event}\n");
+    }
+    text
 }
 
 fn gated_stream(first: String, rest: String, gate: Arc<Semaphore>) -> Response {

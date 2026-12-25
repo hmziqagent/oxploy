@@ -179,6 +179,7 @@ const RESERVATION_LIFETIME: time::Duration = time::Duration::hours(1);
 const RATE_WINDOW: time::Duration = time::Duration::minutes(1);
 
 /// Count a call against the key's rate limit and reserve its estimated cost.
+///
 /// The key row is locked, so concurrent calls see each other. A single call may
 /// start while any budget is left; further ones must fit beside it.
 pub async fn admit(

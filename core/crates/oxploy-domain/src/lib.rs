@@ -70,6 +70,7 @@ pub mod deploy_hooks;
 pub mod devtools;
 pub mod dns_check;
 pub mod edge;
+pub mod email_links;
 pub mod entity;
 pub mod env;
 pub mod env_example;

@@ -51,6 +51,7 @@ pub mod docker;
 pub mod docker_image;
 pub mod domain;
 pub mod edge;
+pub mod email_suppression;
 pub mod env_vars;
 pub mod environment;
 pub mod export;
@@ -119,6 +120,7 @@ pub mod server_security;
 pub mod server_transfer;
 pub mod service_user;
 pub mod settings;
+mod sns;
 pub mod ssh_key;
 pub mod step_up;
 pub mod swarm;
@@ -318,6 +320,7 @@ fn app_services_public_routes(_state: &AppState) -> Router<AppState> {
                 .delete(app_services::sdk_blob_delete),
         )
         .route("/app-services/v1/{project_id}/flags", get(app_services::sdk_flags_snapshot))
+        .route("/app-services/v1/ses/notifications", post(email_suppression::ses_notification))
         .route("/app-services/v1/track/open/{token}", get(app_services::track_open))
         .route("/app-services/v1/track/click/{token}", get(app_services::track_click))
 }
@@ -790,6 +793,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/projects/{id}/observability/revenue", get(observability::revenue_report))
         .route("/projects/{id}/observability/requests", get(observability::request_report))
         // Application services (P24): email, KV, blob, flags and SDK.
+        .route(
+            "/email-suppressions",
+            get(email_suppression::list_suppressions).post(email_suppression::add_suppression),
+        )
+        .route("/email-suppressions/{id}", delete(email_suppression::remove_suppression))
         .route(
             "/projects/{id}/services",
             get(app_services::get_settings).put(app_services::update_settings),

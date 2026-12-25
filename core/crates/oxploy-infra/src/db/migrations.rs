@@ -148,6 +148,7 @@ mod m20261225_000030_log_cleanup_off_until_chosen;
 mod m20261225_000040_add_preview_sources;
 mod m20261225_000055_adopt_default_organization_rows;
 mod m20261225_000075_ai_gateway_limits;
+mod m20261225_000076_email_suppression;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -297,6 +298,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000040_add_preview_sources::Migration),
             Box::new(m20261225_000055_adopt_default_organization_rows::Migration),
             Box::new(m20261225_000075_ai_gateway_limits::Migration),
+            Box::new(m20261225_000076_email_suppression::Migration),
         ]
     }
 }

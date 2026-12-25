@@ -1943,12 +1943,21 @@ export type AppServiceSettings = Schema<"AppServiceSettingsResponse">;
 export type AppEmailMessage = Schema<"EmailMessageResponse">;
 export type AppFlag = Schema<"FlagResponse">;
 
+export type EmailSuppression = Schema<"SuppressionResponse">;
+
+export const emailSuppressionsApi = {
+	list: () => apiFetch<{ items: EmailSuppression[] }>("/email-suppressions"),
+	add: (email: string) =>
+		apiFetch<EmailSuppression>("/email-suppressions", { method: "POST", body: JSON.stringify({ email }) }),
+	remove: (id: string) => apiFetch<void>(`/email-suppressions/${id}`, { method: "DELETE" }),
+};
+
 export const appServicesApi = {
 	settings: (projectId: string) => apiFetch<AppServiceSettings>(`/projects/${projectId}/services`),
 	updateSettings: (projectId: string, body: Schema<"UpdateSettingsBody">) =>
 		apiFetch<AppServiceSettings>(`/projects/${projectId}/services`, { method: "PUT", body: JSON.stringify(body) }),
-	generateDkim: (projectId: string) =>
-		apiFetch<{ selector: string; dns_name: string; dns_value: string }>(`/projects/${projectId}/services/email/dkim/generate`, { method: "POST" }),
+	generateDkim: (projectId: string, overwrite = false) =>
+		apiFetch<{ selector: string; dns_name: string; dns_value: string }>(`/projects/${projectId}/services/email/dkim/generate${overwrite ? "?overwrite=true" : ""}`, { method: "POST" }),
 	listMessages: (projectId: string) =>
 		apiFetch<{ items: AppEmailMessage[] }>(`/projects/${projectId}/services/email/messages`),
 	sendMessage: (projectId: string, body: Schema<"SendEmailBody">) =>

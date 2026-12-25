@@ -352,6 +352,8 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         app_blob_object::Entity,
         app_email_event::Entity,
         app_email_message::Entity,
+        email_sns_receipt::Entity,
+        email_suppression::Entity,
         app_feature_flag::Entity,
         app_kv_entry::Entity,
         app_service_settings::Entity,

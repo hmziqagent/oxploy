@@ -77,6 +77,8 @@ pub mod edge_hit;
 pub mod edge_rule;
 pub mod edge_settings;
 pub mod email_notification;
+pub mod email_sns_receipt;
+pub mod email_suppression;
 pub mod engine_database;
 pub mod env_var;
 pub mod environment;
