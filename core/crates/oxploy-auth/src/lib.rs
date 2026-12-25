@@ -14,6 +14,8 @@ pub mod lockout;
 pub mod oauth;
 pub mod passkey;
 pub mod password;
+/// Encryption under a password a person gives.
+pub mod password_seal;
 pub mod rbac;
 pub mod recovery;
 pub mod reset;

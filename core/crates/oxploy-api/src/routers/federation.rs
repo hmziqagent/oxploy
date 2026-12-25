@@ -17,6 +17,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header::AUTHORIZATION};
+use oxploy_auth::password_seal::{PasswordSealed, open_with_password, seal_with_password};
 use oxploy_domain::mesh::{
     FEDERATION_STALE_SECS, FederationGrant, FederationScope, PromotionBundle, peer_is_stale,
     sign_promotion_bundle, verify_promotion_bundle,
@@ -960,6 +961,42 @@ fn export_compose(state: &AppState, stack: &compose::Model) -> Result<serde_json
 pub struct PromoteBundleRequest {
     /// Has to be true: the bundle is a signed export of this server.
     pub confirm: bool,
+    /// Encrypts the bundle, which holds the variables of the server's
+    /// services. At least 12 characters; the importing panel asks for it.
+    pub password: String,
+}
+
+const MIN_BUNDLE_PASSWORD: usize = 12;
+
+fn seal_payload(
+    password: &str,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let sealed = seal_with_password(password, &payload.to_string())
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(serde_json::json!({
+        "sealed": { "salt": sealed.salt, "ciphertext": sealed.ciphertext }
+    }))
+}
+
+// why: bundles from earlier releases are not encrypted; their signature still
+// proves who made them, and reading one exposes nothing it did not already.
+fn open_payload(
+    password: Option<&str>,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let Some(sealed) = payload.get("sealed") else {
+        return Ok(payload);
+    };
+    let Some(password) = password.filter(|password| !password.is_empty()) else {
+        return Err(refused("password", "this bundle is encrypted: give its password".to_owned()));
+    };
+    let part = |name: &str| field_text(sealed, name).unwrap_or_default();
+    let sealed = PasswordSealed { salt: part("salt"), ciphertext: part("ciphertext") };
+    let text = open_with_password(password, &sealed)
+        .map_err(|_| refused("password", "the password does not open this bundle".to_owned()))?;
+    serde_json::from_str(&text)
+        .map_err(|_| refused("bundle", "the decrypted bundle is not a bundle".to_owned()))
 }
 
 /// POST /servers/{id}/federation/promote-bundle: export this server (MSH-010).
@@ -990,6 +1027,12 @@ pub async fn promote_bundle(
         return Err(refused(
             "confirm",
             "must be true: this exports a signed bundle of the server".to_owned(),
+        ));
+    }
+    if body.password.chars().count() < MIN_BUNDLE_PASSWORD {
+        return Err(refused(
+            "password",
+            format!("must hold at least {MIN_BUNDLE_PASSWORD} characters"),
         ));
     }
     let server_row = find_server_by_id(&state.db, &id)
@@ -1073,7 +1116,8 @@ pub async fn promote_bundle(
         serde_json::json!({}),
     )
     .await;
-    let bundle = sign_promotion_bundle(payload, state.config.secret.as_bytes());
+    let sealed = seal_payload(&body.password, &payload)?;
+    let bundle = sign_promotion_bundle(sealed, state.config.secret.as_bytes());
     Ok(Json(serde_json::to_value(bundle).map_err(|e| ApiError::Internal(e.to_string()))?))
 }
 
@@ -1084,6 +1128,9 @@ pub async fn promote_bundle(
 pub struct PromoteImportRequest {
     /// The signed bundle from the exporting panel.
     pub bundle: serde_json::Value,
+    /// The password the bundle was exported with.
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 /// POST /federation/promote/import: verify a promotion bundle with this
@@ -1118,7 +1165,7 @@ pub async fn promote_import(
                 .to_owned(),
         ));
     };
-    let payload = bundle.payload.clone();
+    let payload = open_payload(body.password.as_deref(), bundle.payload.clone())?;
     let projects_payload =
         payload.get("projects").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
     let environments_payload = payload
