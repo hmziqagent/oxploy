@@ -39,7 +39,7 @@
 //! the clone of a deploy, which GitLab and Gitea go through [`access_token`]
 //! (GIT-025).
 
-use oxploy_infra::db::entities::{bitbucket, git_provider, gitea, gitlab};
+use oxploy_infra::db::entities::{azure_devops, bitbucket, git_provider, gitea, gitlab};
 use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
 use oxploy_providers::token_refresh::{
     OAuthToken, RefreshError, TokenAccount, TokenError, TokenState, usable_token,
@@ -880,13 +880,38 @@ pub async fn oauth_accounts(
     Ok(ids)
 }
 
+/// The personal access token of the Azure DevOps account `account`, read back
+/// under `key`, or `None` when it stores none.
+///
+/// # Errors
+///
+/// [`CloneCredentialError::Unreadable`] when the stored token cannot be read
+/// back.
+pub fn azure_token(
+    key: SecretKey<'_>,
+    account: &azure_devops::Model,
+) -> Result<Option<String>, CloneCredentialError> {
+    let Some(value) = account.token.as_deref().filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    key.map_or_else(
+        || crate::secrets::decrypt_stored(value),
+        |key| crate::secrets::decrypt_stored_with(key, value),
+    )
+    .map(Some)
+    .map_err(|error| CloneCredentialError::Unreadable {
+        field: "Azure DevOps token",
+        detail: error.to_string(),
+    })
+}
+
 /// Why the credentials of a Bitbucket account could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum CloneCredentialError {
     /// A credential is stored encrypted and cannot be read back: the process
     /// has no data key, or another one than stored it. The detail says which,
     /// and holds no credential.
-    #[error("the {field} of the Bitbucket account cannot be read: {detail}")]
+    #[error("the {field} of the account cannot be read: {detail}")]
     Unreadable {
         /// Which credential of the account.
         field: &'static str,

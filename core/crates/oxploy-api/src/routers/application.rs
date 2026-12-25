@@ -2333,6 +2333,7 @@ pub async fn create_application(
     }
     if let Some(build_id) = body.build_id {
         let normalized = crate::routers::proxy_sync::non_empty(build_id);
+        crate::routers::build::require_usable(&auth, &state.db, normalized.as_deref()).await?;
         validate_build_id(&state.db, normalized.as_deref()).await?;
         active.build_id = Set(normalized);
     }
@@ -2793,6 +2794,7 @@ fn parse_source_type(source_type: &str) -> Result<SourceType, ApiError> {
         "gitlab" => Ok(SourceType::Gitlab),
         "bitbucket" => Ok(SourceType::Bitbucket),
         "gitea" => Ok(SourceType::Gitea),
+        "azure" => Ok(SourceType::Azure),
         "docker" => Ok(SourceType::Docker),
         "git" => Ok(SourceType::Git),
         "dockerfile" => Ok(SourceType::Dockerfile),
@@ -2801,7 +2803,7 @@ fn parse_source_type(source_type: &str) -> Result<SourceType, ApiError> {
                 fields: std::iter::once((
                 "source_type".to_owned(),
                 vec![format!(
-                    "unknown source type '{other}' (expected one of git, github, gitlab, bitbucket, gitea, docker, dockerfile, drop)"
+                    "unknown source type '{other}' (expected one of git, github, gitlab, bitbucket, gitea, azure, docker, dockerfile, drop)"
                 )],
             )).into_iter()
             .collect(),
@@ -2917,6 +2919,17 @@ impl SourceColumns {
                     columns.repository = C::BitbucketRepositorySlug;
                 } else if held(&app.bitbucket_repository) {
                     columns.repository = C::BitbucketRepository;
+                }
+            }
+            SourceType::Azure => {
+                if held(&app.azure_branch) {
+                    columns.branch = C::AzureBranch;
+                }
+                if held(&app.azure_project) {
+                    columns.owner = C::AzureProject;
+                }
+                if held(&app.azure_repository) {
+                    columns.repository = C::AzureRepository;
                 }
             }
             SourceType::Git => {
@@ -3250,6 +3263,7 @@ pub async fn update_application(
     }
     if let Some(build_id) = body.build_id {
         let normalized = build_id.and_then(crate::routers::proxy_sync::non_empty);
+        crate::routers::build::require_usable(&auth, &state.db, normalized.as_deref()).await?;
         validate_build_id(&state.db, normalized.as_deref()).await?;
         active.build_id = Set(normalized);
     }
@@ -5595,6 +5609,83 @@ pub async fn save_bitbucket_provider(
     Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
 }
 
+/// Request body for saving an Azure DevOps source.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct SaveAzureProviderRequest {
+    /// The project.
+    pub azure_project: Option<String>,
+    /// The repository of the project.
+    pub azure_repository: Option<String>,
+    pub azure_branch: Option<String>,
+    pub azure_build_path: Option<String>,
+    /// The Azure DevOps account, as `GET /azure/{id}/account` names it.
+    pub azure_devops_id: Option<String>,
+    pub watch_paths: Option<serde_json::Value>,
+    pub enable_submodules: Option<bool>,
+    /// Git clone options. An empty `git_commit_sha` clears the pin.
+    pub git_lfs_enabled: Option<bool>,
+    pub git_shallow_clone_enabled: Option<bool>,
+    pub git_commit_sha: Option<String>,
+}
+
+/// Save an Azure DevOps source for an application.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-azure-provider",
+    operation_id = "application_save_azure_provider",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = SaveAzureProviderRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn save_azure_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveAzureProviderRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Azure,
+        body.azure_devops_id.as_deref(),
+    )
+    .await?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.source_type = Set(SourceType::Azure);
+    active.azure_project = Set(body.azure_project);
+    active.azure_repository = Set(body.azure_repository);
+    active.azure_branch = Set(body.azure_branch);
+    super::repo_paths::check_build_path("azure_build_path", body.azure_build_path.as_deref())?;
+    active.azure_build_path = Set(body.azure_build_path);
+    active.azure_devops_id = Set(body.azure_devops_id);
+    if let Some(v) = body.watch_paths {
+        active.watch_paths = Set(Some(v));
+    }
+    if let Some(v) = body.enable_submodules {
+        active.enable_submodules = Set(v);
+    }
+    apply_git_options(
+        &mut active,
+        body.git_lfs_enabled,
+        body.git_shallow_clone_enabled,
+        body.git_commit_sha.as_deref(),
+    )?;
+    active.application_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
+}
+
 /// Request body for saving Gitea provider configuration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -5900,6 +5991,11 @@ pub async fn disconnect_git_provider(
     active.bitbucket_branch = Set(None);
     active.bitbucket_build_path = Set(None);
     active.bitbucket_id = Set(None);
+    active.azure_project = Set(None);
+    active.azure_repository = Set(None);
+    active.azure_branch = Set(None);
+    active.azure_build_path = Set(None);
+    active.azure_devops_id = Set(None);
     active.gitea_repository = Set(None);
     active.gitea_owner = Set(None);
     active.gitea_branch = Set(None);

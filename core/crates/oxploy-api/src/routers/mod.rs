@@ -20,6 +20,7 @@ pub mod application;
 pub mod audit_log;
 pub mod auth;
 pub mod automation;
+pub mod azure;
 pub mod backup;
 #[cfg(feature = "billing")]
 pub mod billing;
@@ -1060,6 +1061,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             post(application::save_bitbucket_provider),
         )
         .route("/applications/{id}/save-gitea-provider", post(application::save_gitea_provider))
+        .route("/applications/{id}/save-azure-provider", post(application::save_azure_provider))
         .route("/applications/{id}/save-docker-provider", post(application::save_docker_provider))
         .route("/applications/{id}/save-git-provider", post(application::save_git_provider))
         .route(
@@ -1997,6 +1999,17 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/bitbucket/access-token", post(bitbucket::get_access_token))
         .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
+        .route("/azure/{id}/projects", get(azure::list_projects))
+        .route("/azure/{id}/repositories", get(azure::list_repositories))
+        .route("/azure/{id}/branches", get(azure::list_branches))
+        .route("/azure/{id}/file", get(azure::read_file))
+        .route(
+            "/azure/{id}/account",
+            get(git_provider_account::read)
+                .post(git_provider_account::create)
+                .patch(git_provider_account::update)
+                .delete(git_provider_account::delete),
+        )
         // Gitea
         .route("/gitea/repositories", get(gitea::list_repositories))
         .route("/gitea/{id}/branches", get(gitea::list_branches))
@@ -2351,6 +2364,7 @@ fn build_public_webhook_routes(state: &AppState, rate_limit: bool) -> Router<App
         .route("/gitlab/webhook", post(gitlab::gitlab_webhook))
         .route("/bitbucket/webhook", post(bitbucket::bitbucket_webhook))
         .route("/gitea/webhook", post(gitea::gitea_webhook))
+        .route("/azure/webhook", post(azure::azure_webhook))
         .route("/soft-serve/webhook", post(manual_webhook::soft_serve_webhook))
         .route("/automation-webhooks/{id}/trigger", post(automation::trigger_webhook))
         .layer(DefaultBodyLimit::max(1024 * 1024));

@@ -1400,6 +1400,31 @@ async fn stage_import(
     })
 }
 
+async fn require_visible_key(
+    auth: &AuthUser,
+    state: &AppState,
+    destination_id: &str,
+    s3_key: &str,
+) -> Result<(), ApiError> {
+    if auth.is_platform_admin() || crate::tenancy::is_unrestricted(auth) {
+        return Ok(());
+    }
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let visible = super::ownership::Visible::load(auth, &state.db).await?;
+    let rows = oxploy_infra::db::entities::backup::Entity::find()
+        .filter(oxploy_infra::db::entities::backup::Column::DestinationId.eq(destination_id))
+        .all(&state.db)
+        .await?;
+    let named = rows.iter().any(|row| {
+        super::ownership::backup_owner(row).visible(auth, &visible)
+            && super::backup::confined_key(row, s3_key.to_owned()).is_ok()
+    });
+    if named {
+        return Ok(());
+    }
+    Err(ApiError::NotFound(format!("the object {s3_key} is not a file of a backup you can see")))
+}
+
 /// Refuse an S3 source the import could not read: a destination that is gone, an object that is
 /// not there, or one larger than [`IMPORT_MAX_BYTES`].
 async fn check_s3_object(
@@ -1608,6 +1633,7 @@ async fn import_body(
         .map_err(|rejection| ApiError::BadRequest(format!("invalid JSON body: {rejection}")))?;
     body.validate()?;
     super::ownership::destination(auth, &state.db, &body.destination_id).await?;
+    require_visible_key(auth, state, &body.destination_id, &body.s3_key).await?;
     check_s3_object(state, &body.destination_id, &body.s3_key).await?;
     Ok((
         ImportSource::S3 { destination_id: body.destination_id, s3_key: body.s3_key },

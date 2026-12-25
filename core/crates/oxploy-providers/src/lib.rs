@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod azure;
 pub mod bitbucket;
 pub mod connection;
 pub mod error;
@@ -16,6 +17,7 @@ pub mod token_refresh;
 pub mod vault;
 pub mod webhook;
 
+pub use azure::AzureDevOpsClient;
 pub use bitbucket::{APP_PASSWORD_DEPRECATION, BitbucketClient, CLONE_TOKEN_USER};
 pub use connection::{ConnectionFailure, Refusal};
 pub use error::{ProviderError, reqwest_to_provider_error};

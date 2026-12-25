@@ -154,6 +154,7 @@ pub async fn get_settings(
     State(state): State<AppState>,
 ) -> Result<Json<SettingsResponse>, ApiError> {
     auth.require_admin_read()?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
 
     let model = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await
@@ -476,6 +477,7 @@ pub async fn get_api_ip_allowlist(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin_read()?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let allowed = oxploy_infra::db::services::core::load_api_allowed_ips(&state.db).await?;
     Ok(Json(serde_json::json!({
         "allowed_ips": allowed,
@@ -591,6 +593,7 @@ pub async fn get_registration_settings(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin_read()?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let enabled = is_registration_enabled(&state.db).await?;
     Ok(Json(serde_json::json!({
         "enabled": enabled,
@@ -693,6 +696,7 @@ pub async fn get_passkey_settings(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin_read()?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let enabled = is_passkey_enabled(&state.db).await?;
     Ok(Json(serde_json::json!({
         "enabled": enabled,
@@ -1159,6 +1163,7 @@ pub async fn read_traefik_env(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin_read()?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     if auth.token_scopes().is_some_and(|s| !s.allows_env_read()) {
         return Err(ApiError::Forbidden(
             "API token scope does not allow reading environment variables".into(),
@@ -1718,9 +1723,10 @@ pub async fn setup_gpu(
 )]
 pub async fn check_gpu_status(
     auth: AuthUser,
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
 
     match oxploy_infra::gpu::gpu_info().await {
         Ok(info) => Ok(Json(serde_json::json!({

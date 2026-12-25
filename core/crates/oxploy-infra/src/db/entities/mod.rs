@@ -45,6 +45,7 @@ pub mod automation_repo;
 pub mod automation_run;
 pub mod automation_schedule;
 pub mod automation_webhook;
+pub mod azure_devops;
 pub mod backup;
 pub mod backup_execution;
 pub mod bitbucket;

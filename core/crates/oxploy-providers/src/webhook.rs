@@ -19,6 +19,8 @@ pub enum GitProvider {
     Gitea,
     /// Bitbucket.
     Bitbucket,
+    /// Azure DevOps.
+    Azure,
 }
 
 impl std::fmt::Display for GitProvider {
@@ -28,6 +30,7 @@ impl std::fmt::Display for GitProvider {
             Self::Gitlab => write!(f, "gitlab"),
             Self::Gitea => write!(f, "gitea"),
             Self::Bitbucket => write!(f, "bitbucket"),
+            Self::Azure => write!(f, "azure"),
         }
     }
 }
