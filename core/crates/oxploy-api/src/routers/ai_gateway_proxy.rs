@@ -732,14 +732,11 @@ impl Model {
             let text = parsed
                 .get("content")
                 .and_then(Value::as_array)
-                .map(|blocks| {
-                    blocks
-                        .iter()
-                        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
-                        .filter_map(|b| b.get("text").and_then(Value::as_str))
-                        .collect::<String>()
-                })
-                .unwrap_or_default();
+                .into_iter()
+                .flatten()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<String>();
             (text, parsed.get("stop_reason").and_then(Value::as_str))
         } else {
             let text = parsed

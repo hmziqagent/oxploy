@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::time::Duration;
 
-const RUN_TIME: Duration = Duration::from_secs(15 * 60);
+const RUN_TIME: Duration = Duration::from_mins(15);
 const MAX_OUTPUT_TOKENS: i64 = 16_000;
 const MAX_FILES: usize = 5;
 const MAX_LOOKUPS: usize = 30;
@@ -43,13 +43,13 @@ the bug, answer with an empty files list and say why in the explanation.";
 
 /// A tool a run can use, once the workflow allows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tool {
+pub enum Tool {
     OpenPr,
     Analyze,
 }
 
 impl Tool {
-    pub(crate) fn named(name: &str) -> Option<Self> {
+    pub fn named(name: &str) -> Option<Self> {
         match name {
             "open_pr" => Some(Self::OpenPr),
             "analyze" => Some(Self::Analyze),
@@ -59,7 +59,7 @@ impl Tool {
 }
 
 /// The event as it is stored and shown to a model: without secrets.
-pub(crate) fn redacted(value: &Value) -> Value {
+pub fn redacted(value: &Value) -> Value {
     const SECRET: [&str; 8] =
         ["password", "passwd", "secret", "token", "apikey", "authorization", "cookie", "vars"];
     match value {
@@ -141,21 +141,21 @@ struct NewFile {
 }
 
 /// A run whose row exists and whose work is still to do.
-pub(crate) struct Run {
-    pub(crate) state: AppState,
-    pub(crate) workflow: workflow::Model,
-    pub(crate) id: String,
-    pub(crate) tool: Tool,
-    pub(crate) event: Value,
+pub struct Run {
+    pub state: AppState,
+    pub workflow: workflow::Model,
+    pub id: String,
+    pub tool: Tool,
+    pub event: Value,
     /// What the person who started the run may see; none for an error.
-    pub(crate) visible: Option<Visible>,
-    pub(crate) transcript: Vec<Value>,
-    pub(crate) spent_cents: i64,
+    pub visible: Option<Visible>,
+    pub transcript: Vec<Value>,
+    pub spent_cents: i64,
 }
 
 impl Run {
     /// Do the work on a task of its own, which ends the row whatever happens.
-    pub(crate) fn launch(mut self) {
+    pub fn launch(mut self) {
         tokio::spawn(async move {
             let db = self.state.db.clone();
             let id = self.id.clone();
@@ -309,38 +309,35 @@ impl Run {
             environments.contains(&app.environment_id)
                 && self.visible.as_ref().is_none_or(|v| v.service(&app.application_id))
         };
-        let application = match named {
-            Some(id) => application::Entity::find_by_id(id)
+        let application = if let Some(id) = named {
+            application::Entity::find_by_id(id)
                 .one(db)
                 .await?
                 .filter(seen)
-                .ok_or("the named application is not an application of this project")?,
-            None => {
-                let mut found: Vec<_> = application::Entity::find()
-                    .filter(application::Column::EnvironmentId.is_in(environments.clone()))
-                    .all(db)
-                    .await?
-                    .into_iter()
-                    .filter(|app| {
-                        app.source_type == SourceType::Github
-                            && app.repository.as_deref().is_some_and(|r| !r.is_empty())
-                            && seen(app)
-                    })
-                    .collect();
-                match found.len() {
-                    1 => found.remove(0),
-                    0 => {
-                        return Err(
-                            "this project has no application with a GitHub source; opening \
+                .ok_or("the named application is not an application of this project")?
+        } else {
+            let mut found: Vec<_> = application::Entity::find()
+                .filter(application::Column::EnvironmentId.is_in(environments.clone()))
+                .all(db)
+                .await?
+                .into_iter()
+                .filter(|app| {
+                    app.source_type == SourceType::Github
+                        && app.repository.as_deref().is_some_and(|r| !r.is_empty())
+                        && seen(app)
+                })
+                .collect();
+            match found.len() {
+                1 => found.remove(0),
+                0 => {
+                    return Err("this project has no application with a GitHub source; opening \
                                     a pull request is supported on GitHub only"
-                                .into(),
-                        );
-                    }
-                    _ => {
-                        return Err("this project has several applications with a GitHub source; \
+                        .into());
+                }
+                _ => {
+                    return Err("this project has several applications with a GitHub source; \
                                     set trigger_config_json.application_id"
-                            .into());
-                    }
+                        .into());
                 }
             }
         };
@@ -588,8 +585,7 @@ fn protected(path: &str) -> bool {
         ]
         .contains(&name)
         || name.starts_with(".env")
-        || name.ends_with(".pem")
-        || name.ends_with(".key")
+        || std::path::Path::new(name).extension().is_some_and(|e| e == "pem" || e == "key")
 }
 
 /// The files of every `frames` list of the event, the innermost frame, which
@@ -637,7 +633,7 @@ fn candidates(frame: &str, build_path: &str) -> Vec<String> {
     if segments.is_empty() || segments.iter().any(|s| foreign.contains(s) || s.starts_with('<')) {
         return Vec::new();
     }
-    let drops = if absolute { segments.len().saturating_sub(2).max(1).min(4) } else { 0 };
+    let drops = if absolute { segments.len().saturating_sub(2).clamp(1, 4) } else { 0 };
     let build_path = build_path.trim_matches('/').trim_start_matches("./");
     let mut found = Vec::new();
     for skip in 0..=drops.min(segments.len() - 1) {

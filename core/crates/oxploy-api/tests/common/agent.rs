@@ -101,6 +101,15 @@ pub fn answer(path: &str, content: &str) -> String {
     .to_string()
 }
 
+fn pulls(script: &Script) -> (u16, Value) {
+    let status = *script.pull_status.lock().unwrap();
+    if status == 201 {
+        (201, json!({ "html_url": "https://github.test/acme/app/pull/7" }))
+    } else {
+        (status, json!({ "message": "Resource not accessible by integration" }))
+    }
+}
+
 async fn serve(
     State(script): State<Arc<Script>>,
     method: Method,
@@ -158,10 +167,7 @@ async fn serve(
         "/repos/acme/app/git/trees" => (201, json!({ "sha": "newtree" })),
         "/repos/acme/app/git/commits" => (201, json!({ "sha": "newcommit" })),
         "/repos/acme/app/git/refs" => (201, json!({ "ref": "made" })),
-        "/repos/acme/app/pulls" => match *script.pull_status.lock().unwrap() {
-            201 => (201, json!({ "html_url": "https://github.test/acme/app/pull/7" })),
-            status => (status, json!({ "message": "Resource not accessible by integration" })),
-        },
+        "/repos/acme/app/pulls" => pulls(&script),
         deleted if deleted.starts_with("/repos/acme/app/git/refs/heads/") => (200, json!({})),
         _ => (404, json!({ "message": "Not Found" })),
     };
