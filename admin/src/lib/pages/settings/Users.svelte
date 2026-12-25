@@ -304,7 +304,7 @@
 					<p class="text-sm text-muted-foreground">Unlinking also signs the user out everywhere.</p>
 					{#each identities as identity (identity.id)}
 						<div class="flex items-center justify-between gap-2 text-sm">
-							<span class="break-all">{identity.provider}: {identity.subject}</span>
+							<span class="break-all">{identity.provider}, linked {new Date(identity.created_at).toLocaleDateString()}</span>
 							<Button variant="outline" size="xs" disabled={unlinkMut.isPending} onclick={() => unlinkMut.mutate({ id: identityUser!.id, identity: identity.id })}>Unlink</Button>
 						</div>
 					{:else}

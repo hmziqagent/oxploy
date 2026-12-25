@@ -592,7 +592,7 @@ export const adminUsersApi = {
 
 export type MfaRequirement = "off" | "admins" | "everyone";
 
-export type SsoIdentity = { id: string; provider: string; subject: string; linked_at: string };
+export type SsoIdentity = Schema<"SsoIdentityResponse">;
 
 export const mfaApi = {
 	settings: () => apiFetch<{ requirement: MfaRequirement }>("/settings/mfa"),
