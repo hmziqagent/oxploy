@@ -45,7 +45,7 @@
 		{columns}
 		rows={runs}
 		loading={runs === null && error === null}
-		{error}
+		error={error?.message ?? null}
 		onRetry={() => load(backupId)}
 		emptyText="No run yet."
 	/>

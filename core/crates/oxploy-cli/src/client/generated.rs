@@ -2858,6 +2858,9 @@ pub mod schemas {
         pub destination_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub endpoint: Option<String>,
+        #[doc = "For a web-server backup: put the data key into the archive too."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub include_encryption_key: Option<bool>,
         #[doc = "Opaque driver metadata persisted on the backup row (task 11: compose-DB dump credentials travel here, encrypted client-side)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub metadata: Option<serde_json::Value>,
@@ -3276,6 +3279,9 @@ pub mod schemas {
         #[doc = "Status that counts as up; `0` means any below 400."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub expected_status: Option<i64>,
+        #[doc = "Failed checks in a row that open an outage, 1 to 10."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub failure_threshold: Option<i64>,
         #[doc = "Seconds between checks (minimum 10)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub interval_secs: Option<i64>,
@@ -3815,7 +3821,6 @@ pub mod schemas {
         pub toml_text: Option<String>,
     }
 
-    #[doc = "Request body for creating a tag."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CreateTagRequest {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -4170,6 +4175,9 @@ pub mod schemas {
         #[doc = "The init scripts the image runs on the first start, where it runs any."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub init_scripts: Option<Vec<InitScript>>,
+        #[doc = "The deployment that holds the log of the newest deploy, where one was queued."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_deployment_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub memory_limit: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -7329,6 +7337,8 @@ pub mod schemas {
         pub enabled: bool,
         #[doc = "Status that counts as up; `0` means any below 400."]
         pub expected_status: i64,
+        #[doc = "Failed checks in a row that open an outage."]
+        pub failure_threshold: i64,
         #[doc = "The monitor row."]
         pub id: String,
         #[doc = "Seconds between checks."]
@@ -8719,6 +8729,21 @@ pub mod schemas {
 
     #[doc = "Wrapper for paginated responses."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PaginatedResponse_VolumeBackupExecutionResponse {
+        #[doc = "The items on this page."]
+        pub data: Vec<serde_json::Value>,
+        #[doc = "Current page number."]
+        pub page: i64,
+        #[doc = "Items per page."]
+        pub per_page: i64,
+        #[doc = "Total item count."]
+        pub total: i64,
+        #[doc = "Total number of pages."]
+        pub total_pages: i64,
+    }
+
+    #[doc = "Wrapper for paginated responses."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PaginatedResponse_VolumeBackupResponse {
         #[doc = "The items on this page."]
         pub data: Vec<serde_json::Value>,
@@ -9337,6 +9362,8 @@ pub mod schemas {
     pub struct PromoteBundleRequest {
         #[doc = "Has to be true: the bundle is a signed export of this server."]
         pub confirm: bool,
+        #[doc = "Encrypts the bundle, which holds the variables of the server's services. At least 12 characters; the importing panel asks for it."]
+        pub password: String,
     }
 
     #[doc = "Request body of POST /federation/promote/import."]
@@ -9344,6 +9371,9 @@ pub mod schemas {
     pub struct PromoteImportRequest {
         #[doc = "The signed bundle from the exporting panel."]
         pub bundle: serde_json::Value,
+        #[doc = "The password the bundle was exported with."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub password: Option<String>,
     }
 
     #[doc = "A domain on a server with forward auth enabled."]
@@ -10439,8 +10469,6 @@ pub mod schemas {
     pub struct RunWorkflowRequest {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub event: Option<serde_json::Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub fake_git_url: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub requested_tool: Option<String>,
     }
@@ -13191,6 +13219,9 @@ pub mod schemas {
         pub destination_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub enabled: Option<bool>,
+        #[doc = "For a web-server backup: put the data key into the archive too."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub include_encryption_key: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub keep_latest_count: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -13630,6 +13661,9 @@ pub mod schemas {
         #[doc = "Whether checks run."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub enabled: Option<bool>,
+        #[doc = "Failed checks in a row that open an outage, 1 to 10."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub failure_threshold: Option<i64>,
         #[doc = "Seconds between checks."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub interval_secs: Option<i64>,
@@ -14684,6 +14718,35 @@ pub mod schemas {
         UpToDate,
         #[serde(rename = "newer")]
         Newer,
+    }
+
+    #[doc = "One run of a volume backup."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct VolumeBackupExecutionResponse {
+        pub created_at: String,
+        #[doc = "The deployment whose log the run wrote."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub deployment_id: Option<String>,
+        #[doc = "How long workers ran the job in total."]
+        pub duration_ms: i64,
+        #[doc = "Why the run failed, or why it was cancelled."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub error: Option<String>,
+        #[doc = "The key of the file the run uploaded."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub file_key: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub finished_at: Option<String>,
+        #[doc = "The job that ran the backup."]
+        pub job_id: String,
+        #[doc = "How many bytes the run uploaded, once its upload ended."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub size_bytes: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub started_at: Option<String>,
+        #[doc = "The state of the job."]
+        pub status: String,
+        pub volume_backup_id: String,
     }
 
     #[doc = "Response for volume backup resources."]
@@ -36994,7 +37057,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /mounts` List mounts, optionally scoped by application, compose, or service type + ID."]
+    #[doc = "`GET /mounts` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetMounts;
     impl Operation for GetMounts {
@@ -41918,7 +41981,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /ports` List ports, optionally scoped by application."]
+    #[doc = "`GET /ports` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetPorts;
     impl Operation for GetPorts {
@@ -47572,7 +47635,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /redirects` List all redirects."]
+    #[doc = "`GET /redirects` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetRedirects;
     impl Operation for GetRedirects {
@@ -50497,7 +50560,7 @@ pub mod operations {
         }
     }
 
-    #[doc = "`POST /schedules` Create a new schedule."]
+    #[doc = "`POST /schedules` "]
     #[derive(Debug, Clone, Copy)]
     pub struct PostSchedules;
     impl Operation for PostSchedules {
@@ -50990,7 +51053,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /security` List security entries, optionally scoped by application."]
+    #[doc = "`GET /security` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetSecurity;
     impl Operation for GetSecurity {
@@ -60824,7 +60887,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /users` List all users."]
+    #[doc = "`GET /users` List the users the caller may see: everyone for an instance administrator, else the members of the caller's organization."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetUsers;
     impl Operation for GetUsers {
@@ -62625,7 +62688,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /volume-backups` List volume backups, optionally scoped by application/compose."]
+    #[doc = "`GET /volume-backups` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetVolumeBackups;
     impl Operation for GetVolumeBackups {
@@ -62727,6 +62790,40 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetVolumeBackupsByIdExecutions`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetVolumeBackupsByIdExecutionsParams {
+        pub id: String,
+    }
+
+    /// The query of `GetVolumeBackupsByIdExecutions`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetVolumeBackupsByIdExecutionsQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+    }
+
+    #[doc = "`GET /volume-backups/{id}/executions` The runs of one volume backup, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetVolumeBackupsByIdExecutions;
+    impl Operation for GetVolumeBackupsByIdExecutions {
+        type Params = GetVolumeBackupsByIdExecutionsParams;
+        type Query = GetVolumeBackupsByIdExecutionsQuery;
+        type Body = ();
+        type Ok = schemas::PaginatedResponse_VolumeBackupExecutionResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/volume-backups/{id}/executions";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }

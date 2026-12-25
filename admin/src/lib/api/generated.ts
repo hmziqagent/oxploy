@@ -1769,6 +1769,8 @@ export interface components {
 			/** Existing destination to back up to. When absent, inline S3 credentials below are used to create one (databases-backups task 2). */
 			"destination_id"?: string | null;
 			"endpoint"?: string | null;
+			/** For a web-server backup: put the data key into the archive too. */
+			"include_encryption_key"?: boolean | null;
 			/** Opaque driver metadata persisted on the backup row (task 11: compose-DB dump credentials travel here, encrypted client-side). */
 			"metadata"?: unknown;
 			"region"?: string | null;
@@ -2032,6 +2034,8 @@ export interface components {
 		"CreateMonitorRequest": {
 			/** Status that counts as up; `0` means any below 400. */
 			"expected_status"?: number;
+			/** Failed checks in a row that open an outage, 1 to 10. */
+			"failure_threshold"?: number;
 			/** Seconds between checks (minimum 10). */
 			"interval_secs"?: number;
 			/** `GET` or `HEAD`. */
@@ -2596,6 +2600,8 @@ export interface components {
 			"id": string;
 			/** The init scripts the image runs on the first start, where it runs any. */
 			"init_scripts"?: components["schemas"]["InitScript"][] | null;
+			/** The deployment that holds the log of the newest deploy, where one was queued. */
+			"last_deployment_id"?: string | null;
 			"memory_limit"?: string | null;
 			"memory_reservation"?: string | null;
 			"name": string;
@@ -4669,6 +4675,8 @@ export interface components {
 			"enabled": boolean;
 			/** Status that counts as up; `0` means any below 400. */
 			"expected_status": number;
+			/** Failed checks in a row that open an outage. */
+			"failure_threshold": number;
 			/** The monitor row. */
 			"id": string;
 			/** Seconds between checks. */
@@ -5275,7 +5283,7 @@ export interface components {
 		};
 		"PaginatedResponse_DatabaseResponse": {
 			/** The items on this page. */
-			"data": ({ "app_name": string; "application_status": string; "args"?: unknown; "command"?: string | null; "config"?: string | null; "cpu_limit"?: string | null; "cpu_reservation"?: string | null; "created_at": string; "database_name"?: string | null; "database_user"?: string | null; "description"?: string | null; "docker_image": string; "enable_ssl": boolean; "environment_id": string; "id": string; "init_scripts"?: components["schemas"]["InitScript"][] | null; "memory_limit"?: string | null; "memory_reservation"?: string | null; "name": string; "network_id"?: string | null; "server_id"?: string | null; "ssl_mode": string })[];
+			"data": ({ "app_name": string; "application_status": string; "args"?: unknown; "command"?: string | null; "config"?: string | null; "cpu_limit"?: string | null; "cpu_reservation"?: string | null; "created_at": string; "database_name"?: string | null; "database_user"?: string | null; "description"?: string | null; "docker_image": string; "enable_ssl": boolean; "environment_id": string; "id": string; "init_scripts"?: components["schemas"]["InitScript"][] | null; "last_deployment_id"?: string | null; "memory_limit"?: string | null; "memory_reservation"?: string | null; "name": string; "network_id"?: string | null; "server_id"?: string | null; "ssl_mode": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5729,6 +5737,18 @@ export interface components {
 			/** Total number of pages. */
 			"total_pages": number;
 		};
+		"PaginatedResponse_VolumeBackupExecutionResponse": {
+			/** The items on this page. */
+			"data": ({ "created_at": string; "deployment_id"?: string | null; "duration_ms": number; "error"?: string | null; "file_key"?: string | null; "finished_at"?: string | null; "job_id": string; "size_bytes"?: number | null; "started_at"?: string | null; "status": string; "volume_backup_id": string })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
 		"PaginatedResponse_VolumeBackupResponse": {
 			/** The items on this page. */
 			"data": ({ "app_name": string; "application_id"?: string | null; "created_at": string; "cron_expression": string; "destination_id": string; "enabled"?: boolean | null; "id": string; "last_success_at"?: string | null; "name": string; "prefix": string; "replica_destination_id"?: string | null; "service_type": string; "turn_off": boolean; "volume_name": string })[];
@@ -6135,10 +6155,14 @@ export interface components {
 		"PromoteBundleRequest": {
 			/** Has to be true: the bundle is a signed export of this server. */
 			"confirm": boolean;
+			/** Encrypts the bundle, which holds the variables of the server's services. At least 12 characters; the importing panel asks for it. */
+			"password": string;
 		};
 		"PromoteImportRequest": {
 			/** The signed bundle from the exporting panel. */
 			"bundle": unknown;
+			/** The password the bundle was exported with. */
+			"password"?: string | null;
 		};
 		"ProtectedDomain": {
 			/** The application it routes to. */
@@ -6834,7 +6858,6 @@ export interface components {
 		};
 		"RunWorkflowRequest": {
 			"event"?: unknown;
-			"fake_git_url"?: string | null;
 			"requested_tool"?: string | null;
 		};
 		"SamlAcsForm": {
@@ -8543,6 +8566,8 @@ export interface components {
 			"database"?: string | null;
 			"destination_id"?: string | null;
 			"enabled"?: boolean | null;
+			/** For a web-server backup: put the data key into the archive too. */
+			"include_encryption_key"?: boolean | null;
 			"keep_latest_count"?: number | null;
 			"prefix"?: string | null;
 			/** Optional second S3 destination that receives a copy after the primary upload (P08.S04, BAK-013). Pass an empty string to remove the replica. */
@@ -8772,6 +8797,8 @@ export interface components {
 		"UpdateMonitorRequest": {
 			/** Whether checks run. */
 			"enabled"?: boolean | null;
+			/** Failed checks in a row that open an outage, 1 to 10. */
+			"failure_threshold"?: number | null;
 			/** Seconds between checks. */
 			"interval_secs"?: number | null;
 			/** New name. */
@@ -9371,6 +9398,26 @@ export interface components {
 			"outdated": number;
 		};
 		"VersionStatus": "not_found" | "custom" | "unknown" | "outdated" | "up_to_date" | "newer";
+		"VolumeBackupExecutionResponse": {
+			"created_at": string;
+			/** The deployment whose log the run wrote. */
+			"deployment_id"?: string | null;
+			/** How long workers ran the job in total. */
+			"duration_ms": number;
+			/** Why the run failed, or why it was cancelled. */
+			"error"?: string | null;
+			/** The key of the file the run uploaded. */
+			"file_key"?: string | null;
+			"finished_at"?: string | null;
+			/** The job that ran the backup. */
+			"job_id": string;
+			/** How many bytes the run uploaded, once its upload ended. */
+			"size_bytes"?: number | null;
+			"started_at"?: string | null;
+			/** The state of the job. */
+			"status": string;
+			"volume_backup_id": string;
+		};
 		"VolumeBackupResponse": {
 			"app_name": string;
 			"application_id"?: string | null;
@@ -11628,6 +11675,7 @@ export const operations: Record<string, Operation> = {
 	"delete /volume-backups/{id}": { request: null, response: null },
 	"get /volume-backups/{id}": { request: null, response: "VolumeBackupResponse" },
 	"patch /volume-backups/{id}": { request: "UpdateVolumeBackupRequest", response: "VolumeBackupResponse" },
+	"get /volume-backups/{id}/executions": { request: null, response: "PaginatedResponse_VolumeBackupExecutionResponse" },
 	"post /volume-backups/{id}/restore-with-logs": { request: "RestoreVolumeBackupWithLogsRequest", response: "RestoreVolumeBackupWithLogsResponse" },
 	"post /volume-backups/{id}/run": { request: null, response: "RunVolumeBackupResponse" },
 	"get /webhook-deliveries": { request: null, response: null },

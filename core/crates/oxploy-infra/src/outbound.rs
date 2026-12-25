@@ -51,18 +51,18 @@ pub fn refused_ip(ip: IpAddr) -> bool {
             if v6.is_loopback() {
                 return false;
             }
-            let s = v6.segments();
-            let embedded = match s {
-                [0, 0, 0, 0, 0, 0 | 0xffff, high, low] | [0x64, 0xff9b, 0, 0, 0, 0, high, low] => {
-                    let [a, b] = high.to_be_bytes();
-                    let [c, d] = low.to_be_bytes();
-                    Some(Ipv4Addr::new(a, b, c, d))
+            let segments = v6.segments();
+            let embedded = match segments {
+                [0, 0, 0, 0, 0, 0 | 0xffff, high, low]
+                | [0x64, 0xff9b, 0, 0, 0, 0, high, low]
+                | [0x2002, high, low, ..] => {
+                    Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
                 }
                 _ => None,
             };
             v6.is_unspecified()
                 || v6.is_multicast()
-                || (s[0] & 0xffc0) == 0xfe80
+                || (segments[0] & 0xffc0) == 0xfe80
                 || v6 == AWS_METADATA_V6
                 || embedded.is_some_and(refused_v4)
         }
