@@ -101,7 +101,7 @@ sea-orm-migration = { version = "1", features = ["runtime-tokio-rustls", "sqlx-p
 bollard = { version = "0.20", default-features = false, features = ["ssl", "pipe", "http"] }
 
 # Git client
-git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2", "https", "ssh"] }
+git2 = { version = "0.22", default-features = false, features = ["vendored-libgit2", "https", "ssh"] }
 
 # SSH client
 russh = "0.65"

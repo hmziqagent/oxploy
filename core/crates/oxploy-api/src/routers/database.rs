@@ -2001,6 +2001,7 @@ fn password_command(
                  </{user}>\n  </users>\n</clickhouse>\n",
                 user = user(),
             );
+            let client = format!("<config><password><![CDATA[{password}]]></password></config>\n");
             // Reload, then prove the new password is the one the server now takes: a reload
             // asked for while the server is busy can be coalesced away, and the change would
             // otherwise report success for a password nobody can log in with.
@@ -2008,8 +2009,10 @@ fn password_command(
                 "cat > /etc/clickhouse-server/users.d/default-user.xml <<'OXEOF'\n{xml}OXEOF\n\
                  for i in 1 2 3 4 5 6 7 8 9 10; do \
                  kill -HUP 1; \
-                 clickhouse-client --user {} --password {} --query 'SELECT 1' >/dev/null 2>&1 && exit 0; \
-                 sleep 1; done; exit 1",
+                 clickhouse-client --user {} --password {} --query 'SELECT 1' >/dev/null 2>&1 && {{ i=done; break; }}; \
+                 sleep 1; done; [ $i = done ] || exit 1\n\
+                 umask 077; mkdir -p /etc/clickhouse-client/config.d\n\
+                 cat > /etc/clickhouse-client/config.d/oxploy-probe.xml <<'OXEOF'\n{client}OXEOF\nexit 0",
                 super::sh_quote(&user()),
                 super::sh_quote(new_password)
             ))
