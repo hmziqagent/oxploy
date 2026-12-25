@@ -1485,7 +1485,7 @@ pub async fn oauth_callback(
     let finished = Flow::Redirect.finish(&payload.nonce)?;
     let cookie = match signed_in {
         SignIn::SecondFactor(pending) => {
-            let mut response = second_factor_response(&state, &headers, pending)?;
+            let mut response = second_factor_response(&state, &headers, pending);
             response.headers_mut().append(SET_COOKIE, finished);
             return Ok(response);
         }
@@ -2240,10 +2240,14 @@ mod tests {
         assert!(serde_json::from_str::<Enroll2faRequest>("[]").is_ok_and(|r| r.password.is_none()));
         assert!(serde_json::from_str::<Verify2faRequest>("[]").is_err());
         assert!(serde_json::from_str::<Challenge2faRequest>("[]").is_err());
-        assert!(serde_json::from_str::<Disable2faRequest>("[]").is_ok_and(|r| r.password.is_none()));
+        assert!(
+            serde_json::from_str::<Disable2faRequest>("[]").is_ok_and(|r| r.password.is_none())
+        );
         assert!(serde_json::from_str::<ForgotPasswordRequest>("[]").is_err());
         assert!(serde_json::from_str::<ResetPasswordRequest>("[]").is_err());
-        assert!(serde_json::from_str::<BackupCodesRequest>("[]").is_ok_and(|r| r.password.is_none()));
+        assert!(
+            serde_json::from_str::<BackupCodesRequest>("[]").is_ok_and(|r| r.password.is_none())
+        );
         assert!(serde_json::from_str::<SendVerificationRequest>("[]").is_err());
         assert!(serde_json::from_str::<VerifyEmailRequest>("[]").is_err());
     }

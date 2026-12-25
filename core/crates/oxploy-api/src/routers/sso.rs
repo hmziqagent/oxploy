@@ -1016,7 +1016,7 @@ async fn finish_sso(
         complete_sign_in(state, headers, ip, &user, Method::Sso, organization_id.clone()).await?;
     let cookie = match signed_in {
         SignIn::SecondFactor(pending) => {
-            let mut response = second_factor_response(state, headers, pending)?;
+            let mut response = second_factor_response(state, headers, pending);
             response.headers_mut().append(header::SET_COOKIE, finished);
             return Ok(response);
         }

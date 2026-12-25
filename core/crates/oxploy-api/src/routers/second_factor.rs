@@ -220,13 +220,21 @@ fn attempt_key(secret: Secret, user_id: &str) -> String {
 
 pub(crate) fn begin_attempt(secret: Secret, user_id: &str) -> Result<(), ApiError> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let mut attempts = ATTEMPTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let lockout = attempts.entry(attempt_key(secret, user_id)).or_default();
-    lockout.check(now).map_err(|_| {
-        ApiError::TooManyRequests("too many wrong attempts, try again in 15 minutes".into())
-    })?;
-    lockout.record_failure(now);
-    Ok(())
+    let allowed = {
+        let mut attempts = ATTEMPTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let lockout = attempts.entry(attempt_key(secret, user_id)).or_default();
+        let allowed = lockout.check(now).is_ok();
+        if allowed {
+            lockout.record_failure(now);
+        }
+        drop(attempts);
+        allowed
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(ApiError::TooManyRequests("too many wrong attempts, try again in 15 minutes".into()))
+    }
 }
 
 pub(crate) fn attempt_succeeded(secret: Secret, user_id: &str) {
@@ -246,7 +254,7 @@ pub(crate) fn second_factor_response(
     state: &AppState,
     headers: &HeaderMap,
     pending: HeaderValue,
-) -> Result<Response, ApiError> {
+) -> Response {
     let browser = headers
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok())
@@ -261,7 +269,7 @@ pub(crate) fn second_factor_response(
         Json(serde_json::json!({"ok": true, "mfa_required": true})).into_response()
     };
     response.headers_mut().append(header::SET_COOKIE, pending);
-    Ok(response)
+    response
 }
 
 /// The second-factor rule of the instance.
