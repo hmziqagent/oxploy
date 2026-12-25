@@ -115,6 +115,7 @@ async fn audit(
         resource_name: Set(None),
         metadata: Set(Some(metadata.to_string())),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        ..Default::default()
     };
     if let Err(e) = row.insert(&state.db).await {
         tracing::warn!(error = %e, action, "a federation audit row could not be written");

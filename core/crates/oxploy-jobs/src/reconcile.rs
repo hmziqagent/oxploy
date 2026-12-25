@@ -1206,6 +1206,7 @@ async fn notify_status_change(
         reason: why,
         severity,
     });
+    let message = message.service(resource.id.as_str());
     notify_event(db, NotificationEvent::ContainerStatusChanged, message).await;
 }
 
@@ -1224,6 +1225,7 @@ async fn notify_limit_reached(
         tracking.restart_count,
         max_restart,
     );
+    let message = message.service(resource.id.as_str());
     notify_event(db, NotificationEvent::RestartLimitReached, message).await;
 }
 

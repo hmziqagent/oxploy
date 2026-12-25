@@ -455,7 +455,8 @@ async fn run_application_deploy_logged(
             crate::notify_event(
                 db,
                 oxploy_notifications::NotificationEvent::AppDeploy,
-                oxploy_notifications::fanout::app_deploy_message(&app_name, Some(&res.image)),
+                oxploy_notifications::fanout::app_deploy_message(&app_name, Some(&res.image))
+                    .service(&application_id),
             )
             .await;
         }
@@ -466,7 +467,8 @@ async fn run_application_deploy_logged(
                 oxploy_notifications::fanout::app_build_error_message(
                     &app_name,
                     &crate::redact::text(&e.to_string()),
-                ),
+                )
+                .service(&application_id),
             )
             .await;
         }
@@ -1494,7 +1496,8 @@ async fn run_compose_deploy_logged(
             crate::notify_event(
                 db,
                 oxploy_notifications::NotificationEvent::AppDeploy,
-                oxploy_notifications::fanout::app_deploy_message(&app_name, None),
+                oxploy_notifications::fanout::app_deploy_message(&app_name, None)
+                    .service(&compose_id),
             )
             .await;
         }
@@ -1515,7 +1518,8 @@ async fn run_compose_deploy_logged(
                 oxploy_notifications::fanout::app_build_error_message(
                     &app_name,
                     &crate::redact::text(&e.to_string()),
-                ),
+                )
+                .service(&compose_id),
             )
             .await;
         }

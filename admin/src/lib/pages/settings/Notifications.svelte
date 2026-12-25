@@ -6,6 +6,7 @@
 	import { Label } from "$lib/components/ui/label";
 	import AlertHistory from "$lib/components/shared/AlertHistory.svelte";
 	import NotificationExtras from "$lib/components/shared/NotificationExtras.svelte";
+	import ProjectPicker from "$lib/components/shared/ProjectPicker.svelte";
 	import { Textarea } from "$lib/components/ui/textarea";
 	import {
 		Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, DialogClose,
@@ -35,6 +36,7 @@
 	let createError = $state<string | null>(null);
 
 	let editOpen = $state(false);
+	let editProjects = $state<string[]>([]);
 	let editingNotif: Notification | null = $state(null);
 	let eventsError = $state<string | null>(null);
 	let isSavingEvents = $state(false);
@@ -68,6 +70,7 @@
 		swarm_unhealthy: { label: "Swarm Unhealthy", description: "Trigger the action when Docker Swarm has unhealthy nodes or degraded services." },
 		version_mismatch: { label: "Version Mismatch", description: "Trigger the action when the version of a server agent or component differs from the panel's." },
 		weekly_digest: { label: "Weekly Digest", description: "Send the summary of the week to the channel, on its schedule." },
+		security_alert: { label: "Security Alert", description: "Tell the channel about sign-ins from a new address, repeated failed sign-ins, a second factor turned off, new administrators and API keys, single sign-on and role changes, and impersonation." },
 		observability_alarm: { label: "Observability Alarm", description: "Tell the channel when an application-observability alarm fires (uptime, cron, or error rule) and when it resolves." },
 	} satisfies EventText;
 	const eventLabels = Object.entries(EVENTS) as [NotificationEventKey, EventText[NotificationEventKey]][];
@@ -324,6 +327,7 @@
 		// The switches show what is saved, so that a save sends every event back as it was, but
 		// for the ones changed here.
 		editFlags = flagsOf((key) => notif[key]);
+		editProjects = notif.project_ids ?? [];
 		eventsError = null;
 		editOpen = true;
 	}
@@ -333,7 +337,7 @@
 		isSavingEvents = true;
 		eventsError = null;
 		try {
-			await notificationsApi.updateEvents(editingNotif.id, editFlags);
+			await notificationsApi.updateEvents(editingNotif.id, { ...editFlags, project_ids: editProjects });
 			editOpen = false;
 			editingNotif = null;
 			await notifications.refetch();
@@ -706,6 +710,8 @@
 		</DialogHeader>
 		<div class="flex flex-col gap-4 py-4">
 			{@render eventToggles(editFlags)}
+			<p class="text-sm text-muted-foreground">Send project events of these projects only. None chosen means all projects.</p>
+			<ProjectPicker bind:projects={editProjects} />
 		</div>
 		<DialogFooter>
 			{#if eventsError}

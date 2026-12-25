@@ -43,6 +43,10 @@ pub struct ApiKeyResponse {
     pub rate_limit_enabled: Option<bool>,
     #[schema(value_type = Vec<TokenScopeSchema>)]
     pub scopes: Vec<TokenScope>,
+    /// The projects the key is limited to; `null` on a key with no limit (IAM-044).
+    pub project_ids: Option<Vec<String>>,
+    /// The services the key is limited to; `null` on a key with no limit.
+    pub service_ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
     pub expires_at: Option<String>,
@@ -69,6 +73,8 @@ impl From<oxploy_infra::db::entities::api_key::Model> for ApiKeyResponse {
             enabled: m.enabled,
             rate_limit_enabled: m.rate_limit_enabled,
             scopes,
+            project_ids: m.limit_projects.and_then(|v| serde_json::from_value(v).ok()),
+            service_ids: m.limit_services.and_then(|v| serde_json::from_value(v).ok()),
             warning,
             expires_at: m.expires_at.map(|dt| dt.to_string()),
             expiration_warning_sent_at: m.expiration_warning_sent_at.map(|dt| dt.to_string()),
@@ -102,6 +108,11 @@ pub struct CreateApiKeyRequest {
     /// Defaults to `["read"]` when omitted (IAM-012).
     #[schema(value_type = Option<Vec<TokenScopeSchema>>)]
     pub scopes: Option<Vec<TokenScope>>,
+    /// Limit the key to these projects, on top of its scopes. With `service_ids`
+    /// left out or empty too, the key has no limit.
+    pub project_ids: Option<Vec<String>>,
+    /// Limit the key to these services (applications, compose stacks, databases).
+    pub service_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -117,6 +128,11 @@ pub struct UpdateApiKeyRequest {
     pub scopes: Option<Vec<TokenScope>>,
     /// Update expiration to `now + expires_in_days` (resets expiry warning flag).
     pub expires_in_days: Option<i32>,
+    /// Replace the projects the key is limited to. When both lists end up
+    /// empty the key has no limit.
+    pub project_ids: Option<Vec<String>>,
+    /// Replace the services the key is limited to.
+    pub service_ids: Option<Vec<String>>,
 }
 
 pub(crate) fn require_api_key_permission(auth: &AuthUser, action: Action) -> Result<(), ApiError> {
@@ -241,9 +257,56 @@ pub async fn create_api_key(
 ) -> Result<Json<CreateApiKeyResponse>, ApiError> {
     auth.require_root_if_api_key()?;
     require_api_key_permission(&auth, Action::Create)?;
+    check_limits(&auth, &state.db, body.project_ids.as_deref(), body.service_ids.as_deref())
+        .await?;
 
     let response = issue_api_key(&state.db, &auth.user_id(), &body).await?;
     Ok(Json(response))
+}
+
+fn invalid(field: &str, message: &str) -> ApiError {
+    ApiError::Validation {
+        fields: std::iter::once((field.to_owned(), vec![message.to_owned()])).collect(),
+    }
+}
+
+pub(crate) async fn check_limits(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    project_ids: Option<&[String]>,
+    service_ids: Option<&[String]>,
+) -> Result<(), ApiError> {
+    for id in project_ids.unwrap_or_default() {
+        crate::tenancy::require_project(auth, db, id)
+            .await
+            .map_err(|_| invalid("project_ids", "unknown project"))?;
+    }
+    let service_ids = service_ids.unwrap_or_default();
+    if service_ids.is_empty() {
+        return Ok(());
+    }
+    let services: std::collections::HashMap<String, String> =
+        crate::key_limit::all_services(db).await?.into_iter().collect();
+    for id in service_ids {
+        let Some(environment) = services.get(id) else {
+            return Err(invalid("service_ids", "unknown service"));
+        };
+        auth.require_env_and_service_access(db, environment, id, Action::Read, "service")
+            .await
+            .map_err(|_| invalid("service_ids", "unknown service"))?;
+    }
+    Ok(())
+}
+
+fn stored_limits(
+    project_ids: Vec<String>,
+    service_ids: Vec<String>,
+) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+    if project_ids.is_empty() && service_ids.is_empty() {
+        (None, None)
+    } else {
+        (Some(serde_json::json!(project_ids)), Some(serde_json::json!(service_ids)))
+    }
 }
 
 /// Store a new key owned by `owner_user_id`, and return it with the key
@@ -270,7 +333,14 @@ pub(crate) async fn issue_api_key(
     let scopes_json = serde_json::to_value(scopes.as_slice())
         .map_err(|e| ApiError::Internal(format!("failed to serialize scopes: {e}")))?;
 
+    let (limit_projects, limit_services) = stored_limits(
+        body.project_ids.clone().unwrap_or_default(),
+        body.service_ids.clone().unwrap_or_default(),
+    );
+
     let active = oxploy_infra::db::entities::api_key::ActiveModel {
+        limit_projects: Set(limit_projects),
+        limit_services: Set(limit_services),
         id: Set(oxploy_domain::id::ApiKeyId::new().to_string()),
         name: Set(body.name.clone()),
         start: Set(Some(start)),
@@ -391,6 +461,17 @@ pub async fn update_api_key(
 
     let now = chrono::Utc::now().naive_utc();
     let new_expires_at = compute_expires_at(now, body.expires_in_days)?;
+    let new_limits = if body.project_ids.is_some() || body.service_ids.is_some() {
+        check_limits(&auth, &state.db, body.project_ids.as_deref(), body.service_ids.as_deref())
+            .await?;
+        let current = ApiKeyResponse::from(existing.clone());
+        Some(stored_limits(
+            body.project_ids.or(current.project_ids).unwrap_or_default(),
+            body.service_ids.or(current.service_ids).unwrap_or_default(),
+        ))
+    } else {
+        None
+    };
 
     let mut active: oxploy_infra::db::entities::api_key::ActiveModel = existing.into();
     if let Some(name) = body.name {
@@ -417,6 +498,10 @@ pub async fn update_api_key(
     if let Some(expires_at) = new_expires_at {
         active.expires_at = Set(Some(expires_at));
         active.expiration_warning_sent_at = Set(None);
+    }
+    if let Some((limit_projects, limit_services)) = new_limits {
+        active.limit_projects = Set(limit_projects);
+        active.limit_services = Set(limit_services);
     }
     active.updated_at = Set(now);
 
@@ -539,6 +624,8 @@ mod tests {
             enabled: Some(true),
             rate_limit_enabled: Some(true),
             scopes: vec![TokenScope::Read],
+            project_ids: None,
+            service_ids: None,
             warning: None,
             expires_at: Some("2025-12-31T23:59:59Z".to_string()),
             expiration_warning_sent_at: None,

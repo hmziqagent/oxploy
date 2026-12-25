@@ -2583,6 +2583,7 @@ async fn send_invitation_email(state: &AppState, to: &str, invite_url: &str) -> 
         severity: oxploy_notifications::types::Severity::Info,
         url: Some(invite_url.to_owned()),
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
 
     use oxploy_notifications::channels::NotificationSender;

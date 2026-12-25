@@ -34,18 +34,33 @@ pub(crate) async fn record_auth_audit(
     metadata: Option<&str>,
 ) {
     use oxploy_infra::db::entities::audit_log;
+    let Some(entry) = crate::audit::defer(crate::audit::Entry {
+        organization_id: organization_id.map(str::to_owned),
+        user_id: user_id.map(str::to_owned),
+        user_email: user_email.to_owned(),
+        user_role: user_role.to_owned(),
+        action: action.to_owned(),
+        resource_type: resource_type.to_owned(),
+        resource_id: resource_id.map(str::to_owned),
+        resource_name: resource_name.map(str::to_owned),
+        metadata: metadata.map(str::to_owned),
+    }) else {
+        return;
+    };
     let row = audit_log::ActiveModel {
         id: Set(ulid::Ulid::new().to_string()),
-        organization_id: Set(organization_id.map(str::to_owned)),
-        user_id: Set(user_id.map(str::to_owned)),
-        user_email: Set(user_email.to_owned()),
-        user_role: Set(user_role.to_owned()),
-        action: Set(action.to_owned()),
-        resource_type: Set(resource_type.to_owned()),
-        resource_id: Set(resource_id.map(str::to_owned)),
-        resource_name: Set(resource_name.map(str::to_owned)),
-        metadata: Set(metadata.map(str::to_owned)),
+        organization_id: Set(entry.organization_id),
+        user_id: Set(entry.user_id),
+        user_email: Set(entry.user_email),
+        user_role: Set(entry.user_role),
+        action: Set(entry.action),
+        resource_type: Set(entry.resource_type),
+        resource_id: Set(entry.resource_id),
+        resource_name: Set(entry.resource_name),
+        metadata: Set(entry.metadata),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        outcome: Set(Some("success".to_owned())),
+        ..Default::default()
     };
     if let Err(e) = row.insert(db).await {
         tracing::warn!(error = %e, %action, "failed to write audit-log row");
@@ -77,6 +92,7 @@ pub(crate) async fn create_full_session(
     let expires_at =
         chrono::Utc::now().naive_utc() + chrono::TimeDelta::try_days(3).unwrap_or_default();
     let now = chrono::Utc::now().naive_utc();
+    let impersonating = impersonated_by.is_some();
     session::ActiveModel {
         id: Set(ulid::Ulid::new().to_string()),
         user_id: Set(user_id.to_owned()),
@@ -93,6 +109,9 @@ pub(crate) async fn create_full_session(
     }
     .insert(db)
     .await?;
+    if !impersonating {
+        crate::audit::signed_in(user_id);
+    }
     Ok((token, expires_at))
 }
 

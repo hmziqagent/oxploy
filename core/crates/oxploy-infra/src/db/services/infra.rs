@@ -637,6 +637,8 @@ pub async fn create_notification(
         version_mismatch: Set(false),
         weekly_digest: Set(false),
         observability_alarm: Set(false),
+        security_alert: Set(false),
+        project_ids: Set(None),
         notification_type: Set(notification_type),
         created_at: Set(now_rfc3339()),
         updated_at: Set(now_rfc3339()),

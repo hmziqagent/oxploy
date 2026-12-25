@@ -14,6 +14,7 @@
 //! the pattern of its route, for `GET /metrics` (OBS-013).
 
 mod audit;
+pub(crate) mod key_limit;
 mod request_metrics;
 pub(crate) mod tenancy;
 pub(crate) mod trusted_origins;

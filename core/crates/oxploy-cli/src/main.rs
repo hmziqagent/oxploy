@@ -58,6 +58,8 @@ enum Commands {
     /// Sign the CLI in to a panel: approve the request in a browser, and the
     /// key is saved under ~/.config/oxploy for the commands that use it (IAM-036).
     Login(login::LoginArgs),
+    /// Create an API key, optionally limited to projects and services.
+    CreateApiKey(everyday::CreateApiKeyArgs),
     /// List the resources the signed-in key may read (PLT-024).
     List(everyday::ListArgs),
     /// Queue the deploy of a resource, or of every resource of a tag (PLT-024).
@@ -300,6 +302,7 @@ async fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Commands::Login(args) => login::run(args).await,
+        Commands::CreateApiKey(args) => Box::pin(everyday::create_api_key(args)).await,
         Commands::List(args) => Box::pin(everyday::list(args)).await,
         Commands::Deploy(args) => Box::pin(everyday::deploy(args)).await,
         Commands::Logs(args) => Box::pin(everyday::logs(args)).await,
@@ -509,6 +512,7 @@ async fn cmd_disable_enforced_sso(database_url: &str) -> anyhow::Result<()> {
         resource_name: Set(None),
         metadata: Set(None),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        ..Default::default()
     };
     if let Err(e) = entry.insert(&db).await {
         tracing::warn!(error = %e, "could not record audit entry for disable-enforced-sso");
@@ -550,6 +554,7 @@ async fn cmd_clear_api_ip_allowlist(database_url: &str) -> anyhow::Result<()> {
         resource_name: Set(None),
         metadata: Set(Some(format!("cleared={cleared}"))),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        ..Default::default()
     };
     if let Err(e) = entry.insert(&db).await {
         tracing::warn!(error = %e, "could not record audit entry for clear-api-ip-allowlist");

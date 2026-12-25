@@ -150,7 +150,8 @@ impl<'a> Scope<'a> {
     /// Whether the caller may read the server `server`, which the caller's organization must
     /// hold.
     fn reads_server(&self, server: &ServerRow) -> bool {
-        self.in_organization(&server.organization_id)
+        self.auth.key_limit().is_none()
+            && self.in_organization(&server.organization_id)
             && self.auth.can_access_server(&server.id)
             && self.permitted(Action::Read, ResourceType::Server)
     }

@@ -24,7 +24,9 @@ use oxploy_infra::db::services::{auth as auth_service, groups as groups_service}
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
+use crate::audit;
 use crate::error::ApiError;
+use crate::key_limit::{self, KeyLimit};
 use crate::state::AppState;
 
 /// Authenticated user extracted from session cookie or API key.
@@ -35,12 +37,14 @@ use crate::state::AppState;
 pub struct AuthUser {
     /// Full authorization context with permissions.
     ctx: AuthContext,
+    limit: Option<std::sync::Arc<KeyLimit>>,
 }
 
 impl AuthUser {
     #[cfg(test)]
     pub(crate) fn test_token(scope: &str) -> Self {
         Self {
+            limit: None,
             ctx: AuthContext {
                 user_id: oxploy_domain::id::UserId::new(),
                 organization_id: None,
@@ -54,6 +58,10 @@ impl AuthUser {
                 is_platform_admin: false,
             },
         }
+    }
+
+    pub(crate) fn key_limit(&self) -> Option<&KeyLimit> {
+        self.limit.as_deref()
     }
 
     /// The authenticated user's ID.
@@ -1210,6 +1218,15 @@ async fn authenticate_api_key_inner(
         return Ok(None);
     }
 
+    let mut actor = audit::Actor {
+        user_id: api_key_model.reference_id.clone(),
+        auth_method: "api_key",
+        api_key_id: Some(api_key_model.id.clone()),
+        api_key_name: api_key_model.name.clone(),
+        ..audit::Actor::default()
+    };
+    audit::actor(actor.clone());
+
     // Enforce instance-wide API IP allow-list for API tokens (IAM-029).
     if let Some(ref req) = request_ctx {
         enforce_api_ip_allowlist(db, req.client_ip).await?;
@@ -1226,7 +1243,7 @@ async fn authenticate_api_key_inner(
     }
 
     // Look up the user and enforce live account status.
-    let user_id = api_key_model.reference_id;
+    let user_id = api_key_model.reference_id.clone();
     let user = auth_service::find_user_by_id(db, &user_id).await?.ok_or(ApiError::Unauthorized)?;
 
     if user.banned == Some(true)
@@ -1249,15 +1266,22 @@ async fn authenticate_api_key_inner(
         return Err(ApiError::Forbidden(SECOND_FACTOR_REQUIRED.into()));
     }
 
+    let mut ctx = resolve_auth_context_from_db(db, &user_id, &user.role, None, true).await;
+    actor.role = Some(user.role.clone());
+    actor.organization_id = ctx.organization_id.as_ref().map(ToString::to_string);
+    if groups_service::is_service_user(db, &user_id).await.unwrap_or(false) {
+        actor.auth_method = "service_user";
+    }
+    audit::actor(actor);
+
     if let Some(ref req) = request_ctx {
         enforce_token_method_guard(&req.method, &req.path, &scopes)?;
     }
 
-    let ctx = resolve_auth_context_from_db(db, &user_id, &user.role, None, true)
-        .await
-        .with_token_scopes(scopes);
+    let limit = key_limit::apply(db, &api_key_model, &mut ctx).await?;
+    let ctx = ctx.with_token_scopes(scopes);
 
-    Ok(Some(AuthUser { ctx }))
+    Ok(Some(AuthUser { ctx, limit: limit.map(std::sync::Arc::new) }))
 }
 
 /// Try to extract a session token from cookies and look it up in the DB.
@@ -1297,6 +1321,15 @@ async fn try_session_cookie(
     let user =
         auth_service::find_user_by_id(db, &session.user_id).await?.ok_or(ApiError::Unauthorized)?;
 
+    audit::actor(audit::Actor {
+        user_id: session.user_id.clone(),
+        auth_method: if session.impersonated_by.is_some() { "impersonation" } else { "session" },
+        impersonator_id: session.impersonated_by.clone(),
+        role: Some(user.role.clone()),
+        organization_id: session.active_organization_id.clone(),
+        ..audit::Actor::default()
+    });
+
     // Re-check the ban flag on every request (defer #20): the session may be
     // hours old while an admin banned the user meanwhile. Expiry-aware — a
     // lapsed ban does not block (same rule as auth.rs `ensure_not_banned`).
@@ -1334,8 +1367,9 @@ async fn try_session_cookie(
         false,
     )
     .await;
+    audit::refine_actor(&user.role, ctx.organization_id.as_ref().map(ToString::to_string), false);
 
-    Ok(Some(AuthUser { ctx }))
+    Ok(Some(AuthUser { ctx, limit: None }))
 }
 
 /// Hold a request made with a session to the step-up confirmation.

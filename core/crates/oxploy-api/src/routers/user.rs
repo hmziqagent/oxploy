@@ -1126,6 +1126,7 @@ async fn send_account_deletion_code_email(
         severity: oxploy_notifications::types::Severity::Warn,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
 
     if let Some(config) = email_notification::Entity::find()

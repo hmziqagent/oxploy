@@ -119,6 +119,7 @@ fn alarm_message(
 
 async fn notify_fired(
     db: &DatabaseConnection,
+    project_id: &str,
     kind: &str,
     source_id: &str,
     name: &str,
@@ -133,19 +134,26 @@ async fn notify_fired(
     let _ = notify_firing(
         db,
         &key,
-        alarm_message(name, message, severity),
+        alarm_message(name, message, severity).project(project_id),
         oxploy_notifications::ThrottlePolicy::once_until_recovery(),
     )
     .await;
 }
 
-async fn notify_resolved(db: &DatabaseConnection, kind: &str, source_id: &str, name: &str) {
+async fn notify_resolved(
+    db: &DatabaseConnection,
+    project_id: &str,
+    kind: &str,
+    source_id: &str,
+    name: &str,
+) {
     let key = oxploy_notifications::AlertKey::new(
         oxploy_notifications::NotificationEvent::ObservabilityAlarm,
         kind.to_owned(),
         source_id.to_owned(),
     );
-    let _ = notify_recovery(db, &key, alarm_message(name, "resolved", "info")).await;
+    let message = alarm_message(name, "resolved", "info").project(project_id);
+    let _ = notify_recovery(db, &key, message).await;
 }
 
 /// Open (or refresh) the firing alarm for one source, unless it is
@@ -178,7 +186,7 @@ pub async fn fire_alarm(
         active.silenced_until = Set(None);
         active.updated_at = Set(now);
         let saved = active.update(db).await?;
-        notify_fired(db, kind, source_id, name, message, severity).await;
+        notify_fired(db, &settings.project_id, kind, source_id, name, message, severity).await;
         return Ok(Some(saved));
     }
     let row = alarm::ActiveModel {
@@ -199,7 +207,7 @@ pub async fn fire_alarm(
         updated_at: Set(now),
     };
     let saved = row.insert(db).await?;
-    notify_fired(db, kind, source_id, name, message, severity).await;
+    notify_fired(db, &settings.project_id, kind, source_id, name, message, severity).await;
     Ok(Some(saved))
 }
 
@@ -224,12 +232,13 @@ pub async fn resolve_alarm(
         return Ok(false);
     };
     let name = row.name.clone();
+    let project_id = row.project_id.clone();
     let mut active: alarm::ActiveModel = row.into();
     active.status = Set("resolved".to_owned());
     active.resolved_at = Set(Some(now));
     active.updated_at = Set(now);
     active.update(db).await?;
-    notify_resolved(db, kind, source_id, &name).await;
+    notify_resolved(db, &project_id, kind, source_id, &name).await;
     Ok(true)
 }
 

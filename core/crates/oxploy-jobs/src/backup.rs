@@ -235,7 +235,8 @@ pub async fn run_backup(
                     oxploy_notifications::fanout::backup_failed_message(
                         &job.app_name,
                         &e.to_string(),
-                    ),
+                    )
+                    .service(&job.app_name),
                 )
                 .await;
             }
@@ -460,6 +461,8 @@ async fn run(
             ),
         )
     };
+    let message =
+        if job.backup_type == "web-server" { message } else { message.service(&job.app_name) };
     crate::notify_event(db, event, message).await;
 
     Ok(BackupResult {

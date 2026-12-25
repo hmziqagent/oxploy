@@ -231,6 +231,27 @@ fn quoted(word: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[derive(Args, Debug)]
+pub struct CreateApiKeyArgs {
+    #[command(flatten)]
+    panel: PanelArgs,
+    #[arg(long)]
+    name: String,
+    /// `read`, `read:sensitive`, `write`, `deploy` or `root`; repeatable. `read` when none.
+    #[arg(long = "scope")]
+    scopes: Vec<String>,
+    /// Limit the key to this project, by its id; repeatable.
+    #[arg(long = "project")]
+    projects: Vec<String>,
+    /// Limit the key to this service, by its id; repeatable.
+    #[arg(long = "service")]
+    services: Vec<String>,
+    #[arg(long)]
+    expires_in_days: Option<i64>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
 pub struct ListArgs {
     /// The panel to list, and the key that signs the request.
     #[command(flatten)]
@@ -250,6 +271,29 @@ pub struct ListArgs {
 }
 
 /// `oxploy list`: the resources the caller may read.
+pub async fn create_api_key(args: CreateApiKeyArgs) -> Result<()> {
+    let client = Client::signed_in(&args.panel)?;
+    let mut body = json!({
+        "name": args.name,
+        "project_ids": args.projects,
+        "service_ids": args.services,
+    });
+    if !args.scopes.is_empty() {
+        body["scopes"] = json!(args.scopes);
+    }
+    if let Some(days) = args.expires_in_days {
+        body["expires_in_days"] = json!(days);
+    }
+    let answer = client.post("/api/v1/api-keys", &body).await?;
+    if args.json {
+        return print_json(&answer);
+    }
+    let key = answer["key"].as_str().context("the panel answered no key")?;
+    println!("{key}");
+    eprintln!("The key is shown this once.");
+    Ok(())
+}
+
 pub async fn list(args: ListArgs) -> Result<()> {
     let client = Client::signed_in(&args.panel)?;
     let items: Vec<schemas::ResourceItem> = client
