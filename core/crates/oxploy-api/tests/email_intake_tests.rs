@@ -17,6 +17,7 @@ use common::*;
 use rsa::pkcs8::{EncodePrivateKey, LineEnding};
 use rsa::signature::{SignatureEncoding, Signer};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, OnceLock};
 
 const TOPIC: &str = "arn:aws:sns:us-east-1:123456789012:oxploy";
@@ -481,10 +482,10 @@ fn dkim_failure(raw: &[u8], public_key_b64: &str) -> Option<String> {
     }
     let mut signed = String::new();
     for name in tags["h"].split(':') {
-        signed.push_str(&format!("{name}:{}\r\n", value_of(name)?));
+        let _ = write!(signed, "{name}:{}\r\n", value_of(name)?);
     }
     let unsigned = signature.rsplit_once("b=").unwrap().0;
-    signed.push_str(&format!("dkim-signature:{unsigned}b="));
+    let _ = write!(signed, "dkim-signature:{unsigned}b=");
     let der = engine.decode(public_key_b64).unwrap();
     let key = rsa::RsaPublicKey::from_public_key_der(&der).unwrap();
     let bytes = engine.decode(&tags["b"]).unwrap();

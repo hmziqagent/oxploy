@@ -727,6 +727,7 @@ pub async fn create_compose(
         app_name: Set(app_name),
         description: Set(None),
         env: Set(None),
+        magic_values: Set(None),
         compose_file: Set(compose_file),
         refresh_token: Set(None),
         source_type: Set(source_type),

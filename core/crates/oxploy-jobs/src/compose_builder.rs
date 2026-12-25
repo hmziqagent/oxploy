@@ -1186,21 +1186,6 @@ fn labels_as_sequence(labels: Option<serde_yaml::Value>) -> Vec<serde_yaml::Valu
     }
 }
 
-/// Hide from Traefik every service whose file says nothing about it, so that
-/// labels baked into its image add no route.
-pub fn disable_image_routes(spec: &mut ComposeSpecification) {
-    let Some(services) = spec.services.as_mut() else { return };
-    for service in services.values_mut() {
-        let written = labels_as_sequence(service.labels.clone());
-        if written.iter().any(|label| label.as_str().is_some_and(|l| l.starts_with("traefik."))) {
-            continue;
-        }
-        let mut labels = written;
-        labels.push(serde_yaml::Value::String("traefik.enable=false".to_owned()));
-        service.labels = Some(serde_yaml::Value::Sequence(labels));
-    }
-}
-
 /// Inject Traefik domain labels (and network attachments) into a compose
 /// specification. Port of upstream `addDomainToCompose`.
 ///
@@ -1693,18 +1678,6 @@ mod tests {
         {
             assert!(yaml.contains(expected), "{expected}: {yaml}");
         }
-    }
-
-    #[test]
-    fn a_service_that_says_nothing_of_traefik_is_hidden_from_it() {
-        let mut spec = parse(
-            "services:\n  plain:\n    image: a\n  own:\n    image: a\n    labels:\n      - traefik.enable=true\n",
-        );
-        disable_image_routes(&mut spec);
-        let services = spec.services.unwrap();
-        let labels = |name: &str| serde_yaml::to_string(&services[name].labels).unwrap();
-        assert!(labels("plain").contains("traefik.enable=false"));
-        assert!(!labels("own").contains("traefik.enable=false"));
     }
 
     #[test]

@@ -1811,7 +1811,6 @@ async fn run_compose_deploy_inner(
                 );
             }
         }
-        crate::compose_builder::disable_image_routes(spec);
     } else {
         let skipped = domains.iter().filter(|d| d.enabled).count();
         if skipped > 0 {
@@ -2060,8 +2059,15 @@ async fn run_compose_deploy_inner(
         run_docker_args(&server_ctx, &args, Some(&compose_dir), &job.log_path).await?;
     }
     if !is_stack {
-        keep_compose_services_running(&server_ctx, &job.app_name, &compose_yaml, &job.log_path)
-            .await;
+        let routed: Vec<&str> = domains.iter().map(|domain| domain.service_name.as_str()).collect();
+        keep_compose_services_running(
+            &server_ctx,
+            &job.app_name,
+            &compose_yaml,
+            &routed,
+            &job.log_path,
+        )
+        .await;
     }
 
     // Count services for the result. Raw mode did not parse the file, so the
@@ -3973,7 +3979,11 @@ async fn override_labels_of_image(
     docker: &DockerClient,
     image: &str,
     labels: &mut HashMap<String, String>,
+    preview: bool,
 ) {
+    if !preview {
+        return;
+    }
     let image_labels = if enables_proxy(labels) {
         match docker.inspect_image(image).await {
             Ok(info) => info.config.and_then(|config| config.labels).unwrap_or_default(),
@@ -5839,7 +5849,7 @@ async fn create_or_update_swarm_service(
         .and_then(|task| task.container_spec.as_mut())
         .and_then(|container| container.labels.as_mut())
     {
-        override_labels_of_image(docker, image_tag, labels).await;
+        override_labels_of_image(docker, image_tag, labels, job.is_preview).await;
     }
 
     let hc_ref = spec
@@ -6921,7 +6931,7 @@ async fn deploy_standalone_container(
     );
     let mut body = body;
     if let Some(labels) = body.labels.as_mut() {
-        override_labels_of_image(docker, image_tag, labels).await;
+        override_labels_of_image(docker, image_tag, labels, job.is_preview).await;
     }
     let has_healthcheck = body.healthcheck.is_some();
     let readiness_timeout_secs = body.healthcheck.as_ref().map_or(
@@ -8625,6 +8635,7 @@ mod tests {
             ApplicationStatus, ComposeType, SourceTypeCompose,
         };
         oxploy_infra::db::entities::compose::Model {
+            magic_values: None,
             compose_id: "c_s18".to_string(),
             name: "S18 Compose".to_string(),
             app_name: "s18-compose".to_string(),
@@ -9185,5 +9196,22 @@ mod auth_for_image_tests {
         // No registry serves the image: none.
         assert!(auth_for_image(None, &attached[..1], image).is_none());
         assert!(auth_for_image(None, &[], image).is_none());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod image_route_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_preview_overrides_the_routes_of_its_image() {
+        let docker = DockerClient::connect_without_daemon().unwrap();
+        let mut production = HashMap::from([("app".to_owned(), "x".to_owned())]);
+        override_labels_of_image(&docker, "img", &mut production, false).await;
+        assert!(!production.contains_key("traefik.enable"), "{production:?}");
+        let mut preview = production.clone();
+        override_labels_of_image(&docker, "img", &mut preview, true).await;
+        assert_eq!(preview.get("traefik.enable").map(String::as_str), Some("false"));
     }
 }

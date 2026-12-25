@@ -1948,14 +1948,20 @@ pub(crate) async fn materialize_magic_variables(
         .filter(domain::Column::ComposeId.eq(current.compose_id.clone()))
         .all(tx)
         .await?;
-    let followed = oxploy_templates::magic_domains::follow(&scan, &domain_rows(&domains));
-    let mut moved = std::collections::BTreeMap::new();
-    for (key, value) in followed {
-        if existing.get(&key) != Some(&value) {
-            moved.insert(key.clone(), value.clone());
-            existing.insert(key, value);
-        }
-    }
+    let recorded: std::collections::BTreeMap<String, String> = current
+        .magic_values
+        .clone()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let mut written = recorded.clone();
+    let moved = oxploy_templates::magic_domains::reconcile(
+        &scan,
+        &domain_rows(&domains),
+        &current.app_name,
+        &existing,
+        &mut written,
+    );
+    existing.extend(moved.clone());
     let resolution = oxploy_templates::magic::resolve(
         &scan,
         &oxploy_templates::magic::MagicContext {
@@ -1964,6 +1970,7 @@ pub(crate) async fn materialize_magic_variables(
         },
         &existing,
     );
+    oxploy_templates::magic_domains::record_generated(&resolution, &mut written);
 
     let mut env_text = current.env.clone().unwrap_or_default();
     let mut env_changed = false;
@@ -2032,9 +2039,12 @@ pub(crate) async fn materialize_magic_variables(
         next_key = next_key.saturating_add(1);
     }
 
-    if env_changed {
+    if env_changed || written != recorded {
         let mut active: compose::ActiveModel = current.clone().into();
-        active.env = Set(Some(env_text));
+        active.env = Set(env_changed.then_some(env_text).or_else(|| current.env.clone()));
+        active.magic_values = Set(Some(serde_json::Value::Object(
+            written.into_iter().map(|(key, value)| (key, value.into())).collect(),
+        )));
         current = oxploy_infra::db::services::core::update_compose(tx, active).await?;
     }
     Ok(current)
@@ -5618,6 +5628,7 @@ mod tests {
             ApplicationStatus, ComposeType, SourceTypeCompose,
         };
         oxploy_infra::db::entities::compose::Model {
+            magic_values: None,
             compose_id: "c_1".to_string(),
             name: "My Compose".to_string(),
             app_name: "my-compose".to_string(),
