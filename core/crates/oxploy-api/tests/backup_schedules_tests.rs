@@ -6,6 +6,9 @@ use common::*;
 
 use axum::http::StatusCode;
 use oxploy_infra::db::entities::backup;
+use oxploy_jobs::automation_config::{
+    ApplyOptions, apply_document, document_to_toml, export_entry, parse_document,
+};
 use sea_orm::EntityTrait;
 use serde_json::json;
 
@@ -22,18 +25,22 @@ async fn one_service_has_two_schedules_each_with_its_own_folder() {
         let body = json!({
             "service_type": "postgres", "service_id": org.postgres, "schedule": schedule,
         });
-        let created =
-            expect(&t.state, "POST", "/backups", &org.token, Some(&body.to_string()), StatusCode::OK).await;
+        let created = expect(
+            &t.state,
+            "POST",
+            "/backups",
+            &org.token,
+            Some(&body.to_string()),
+            StatusCode::OK,
+        )
+        .await;
         ids.push(created["id"].as_str().expect("id").to_owned());
     }
 
     let mut folders = Vec::new();
     for id in &ids {
-        let row = backup::Entity::find_by_id(id.clone())
-            .one(&t.state.db)
-            .await
-            .unwrap()
-            .expect("row");
+        let row =
+            backup::Entity::find_by_id(id.clone()).one(&t.state.db).await.unwrap().expect("row");
         folders.push(oxploy_jobs::backup::schedule_folder(
             &row.app_name,
             &row.prefix,
@@ -49,9 +56,6 @@ async fn applying_an_export_keeps_both_schedules_of_a_service() {
     if skip_without_database().await {
         return;
     }
-    use oxploy_jobs::automation_config::{
-        ApplyOptions, apply_document, document_to_toml, export_entry, parse_document,
-    };
 
     let t = tenants().await;
     let org = &t.a;
@@ -61,9 +65,15 @@ async fn applying_an_export_keeps_both_schedules_of_a_service() {
             "service_type": "postgres", "service_id": org.postgres, "schedule": schedule,
             "destination_id": org.destination,
         });
-        let created =
-            expect(&t.state, "POST", "/backups", &org.token, Some(&body.to_string()), StatusCode::OK)
-                .await;
+        let created = expect(
+            &t.state,
+            "POST",
+            "/backups",
+            &org.token,
+            Some(&body.to_string()),
+            StatusCode::OK,
+        )
+        .await;
         let id = created["id"].as_str().expect("id");
         entries.push(export_entry(&t.state.db, "backup", id).await.unwrap());
     }
@@ -71,7 +81,7 @@ async fn applying_an_export_keeps_both_schedules_of_a_service() {
     let exported = oxploy_domain::automation::ResourceDocument::new(entries);
     let doc = parse_document(&document_to_toml(&exported).unwrap()).unwrap();
     let opts = ApplyOptions { organization_id: None, owner_user_id: org.user_id.clone() };
-    let report = apply_document(&t.state.db, &doc, &opts).await;
+    let report = Box::pin(apply_document(&t.state.db, &doc, &opts)).await;
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert!(report.created.is_empty(), "{:?}", report.created);
 

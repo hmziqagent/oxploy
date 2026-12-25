@@ -2272,16 +2272,19 @@ async fn backup_named(
     db: &DatabaseConnection,
     entry: &ResourceEntry,
 ) -> Result<Option<backup::Model>, DbErr> {
-    let mut rows =
-        backup::Entity::find().filter(backup::Column::AppName.eq(entry.name.clone())).all(db).await?;
+    let mut rows = backup::Entity::find()
+        .filter(backup::Column::AppName.eq(entry.name.clone()))
+        .all(db)
+        .await?;
     let f = &entry.fields;
-    let found = rows.iter().position(|row| entry.id.as_deref() == Some(&row.backup_id)).or_else(|| {
-        rows.iter().position(|row| {
-            get_str(f, "schedule") == Some(&row.schedule)
-                && get_str(f, "database").unwrap_or("") == row.database
-                && get_str(f, "prefix").unwrap_or("") == row.prefix
-        })
-    });
+    let found =
+        rows.iter().position(|row| entry.id.as_deref() == Some(&row.backup_id)).or_else(|| {
+            rows.iter().position(|row| {
+                get_str(f, "schedule") == Some(&row.schedule)
+                    && get_str(f, "database").unwrap_or("") == row.database
+                    && get_str(f, "prefix").unwrap_or("") == row.prefix
+            })
+        });
     Ok(match found {
         Some(index) => Some(rows.swap_remove(index)),
         None if entry.id.is_none() && rows.len() == 1 => rows.pop(),
