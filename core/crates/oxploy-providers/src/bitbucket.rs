@@ -508,25 +508,8 @@ impl BitbucketClient {
 
         let (kind, r#ref, commit_sha) = match event_key.as_str() {
             "repo:push" => {
-                let r = value
-                    .get("push")
-                    .and_then(|p| p.get("changes"))
-                    .and_then(|c| c.as_array())
-                    .and_then(|arr| arr.first())
-                    .and_then(|c| c.get("new"))
-                    .and_then(|n| n.get("name"))
-                    .and_then(|n| n.as_str())
-                    .map(|s| s.to_owned());
-                let sha = value
-                    .get("push")
-                    .and_then(|p| p.get("changes"))
-                    .and_then(|c| c.as_array())
-                    .and_then(|arr| arr.first())
-                    .and_then(|c| c.get("new"))
-                    .and_then(|n| n.get("target"))
-                    .and_then(|t| t.get("hash"))
-                    .and_then(|h| h.as_str())
-                    .map(|s| s.to_owned());
+                let first = crate::webhook::bitbucket_branch_changes(&value).into_iter().next();
+                let (r, sha) = first.map_or((None, None), |c| (Some(c.branch), c.commit_sha));
                 (WebhookEventKind::Push, r, sha)
             }
             "pullrequest:created" | "pullrequest:updated" | "pullrequest:fulfilled" => {
