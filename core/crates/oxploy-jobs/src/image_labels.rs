@@ -11,11 +11,11 @@ fn router_of(label: &str) -> Option<String> {
         .then(|| format!("traefik.{protocol}.routers.{name}"))
 }
 
-pub(crate) fn enables_proxy(labels: &HashMap<String, String>) -> bool {
+pub fn enables_proxy(labels: &HashMap<String, String>) -> bool {
     labels.get(ENABLE).is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
-pub(crate) fn override_image_routes(
+pub fn override_image_routes(
     labels: &mut HashMap<String, String>,
     image_labels: &HashMap<String, String>,
 ) {

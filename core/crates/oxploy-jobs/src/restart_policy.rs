@@ -8,7 +8,7 @@ use crate::deploy::{append_log, run_docker_args};
 
 const SETTLE: Duration = Duration::from_secs(10);
 
-pub(crate) fn policy_exempt_services(yaml: &str) -> HashSet<String> {
+pub fn policy_exempt_services(yaml: &str) -> HashSet<String> {
     let mut exempt = HashSet::new();
     let Ok(mut document) = serde_yaml::from_str::<Value>(yaml) else {
         return exempt;
@@ -82,7 +82,7 @@ async fn without_policy(
     found
 }
 
-pub(crate) async fn keep_compose_services_running(
+pub async fn keep_compose_services_running(
     server: &ServerContext,
     project: &str,
     yaml: &str,

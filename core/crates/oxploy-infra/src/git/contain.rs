@@ -1,5 +1,6 @@
 //! Paths that have to stay inside a clone.
 
+use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use tokio::io::AsyncWriteExt;
@@ -143,11 +144,12 @@ fn guard_script(root: &str, files: &[(String, Option<u32>)]) -> String {
     );
     for (path, mode) in files {
         let path = quote(path);
-        script.push_str(&format!("check {path}\nmkdir -p -- \"$(dirname -- {path})\"\n"));
+        let _ = writeln!(script, "check {path}\nmkdir -p -- \"$(dirname -- {path})\"");
         if let Some(mode) = mode {
-            script.push_str(&format!(
-                "[ -e {path} ] || (umask 077; : > {path})\nchmod {mode:o} -- {path}\n"
-            ));
+            let _ = writeln!(
+                script,
+                "[ -e {path} ] || (umask 077; : > {path})\nchmod {mode:o} -- {path}"
+            );
         }
     }
     script
@@ -165,8 +167,9 @@ async fn run(server: &ServerContext, script: &str) -> Result<(), InfraError> {
     }
 }
 
-/// Write files below `root` on the server of `server`, refusing a symlink that
-/// leads out of `root`. Each file is a path relative to `root`, its content and
+/// Write files below `root` on the server of `server`.
+///
+/// A symlink that leads out of `root` is refused. Each file is a path relative to `root`, its content and
 /// its mode; without a mode an existing file keeps its own.
 ///
 /// # Errors

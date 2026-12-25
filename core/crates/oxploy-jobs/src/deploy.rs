@@ -2362,7 +2362,7 @@ async fn resolve_compose_source(
     // `composePath` is user-controlled: reject traversal before joining
     // (judge compose-templates round 10, finding 1).
     crate::compose_builder::ensure_relative_path(&rel)?;
-    let content = read_contained(&compose_dir, &rel)
+    let content = read_contained(compose_dir, &rel)
         .await
         .map_err(|e| JobError::DeployFailed(format!("{rel}: {e}")))?;
     Ok((content, rel))
@@ -4049,7 +4049,7 @@ async fn resolve_app_mounts(
             }
             MountKind::Volume => {
                 let volume = spec.source.clone().unwrap_or_default();
-                own.map_or(volume.clone(), |preview| preview_volume_name(&volume, preview))
+                own.map_or_else(|| volume.clone(), |preview| preview_volume_name(&volume, preview))
             }
             MountKind::Bind => spec.source.clone().unwrap_or_default(),
         };

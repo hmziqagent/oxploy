@@ -7,7 +7,7 @@ use tracing::warn;
 use crate::preview_data::remove_data_dir;
 use crate::proxy_routes;
 
-pub(crate) async fn clean_up_deleted_application(
+pub async fn clean_up_deleted_application(
     db: &DatabaseConnection,
     application_id: &str,
     server_id: Option<&str>,
@@ -40,7 +40,7 @@ pub(crate) async fn clean_up_deleted_application(
                     }
                 }
                 Err(error) => {
-                    warn!(%error, "failed to list the containers of a deleted application")
+                    warn!(%error, "failed to list the containers of a deleted application");
                 }
             }
         }
@@ -55,7 +55,7 @@ pub(crate) async fn clean_up_deleted_application(
     server.close().await;
 }
 
-pub(crate) async fn clean_up_deleted_compose(
+pub async fn clean_up_deleted_compose(
     db: &DatabaseConnection,
     compose_id: &str,
     server_id: Option<&str>,

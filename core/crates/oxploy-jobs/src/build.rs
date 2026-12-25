@@ -414,7 +414,8 @@ async fn prepare_injected_dockerfile(
 
 /// Build the `docker build` argument vector for a Dockerfile build
 /// (pure — unit tested case-for-case per apps-builds task 5).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
 fn dockerfile_build_args(
     ctx: &BuildContext,
     build_args: &HashMap<String, String>,
@@ -570,10 +571,7 @@ async fn run_docker_build_command(
     }
     let record = passes_secrets(args)
         .then(|| format!("oxploy-{}", ulid::Ulid::new().to_string().to_ascii_lowercase()));
-    command.args(match &record {
-        Some(name) => with_build_name(args, name),
-        None => args.to_vec(),
-    });
+    command.args(record.as_ref().map_or_else(|| args.to_vec(), |name| with_build_name(args, name)));
     for (name, value) in secrets {
         command.env(name, value);
     }
@@ -849,7 +847,7 @@ async fn build_nixpacks(
     // Two-phase build: when a publish directory is configured, the app
     // itself is only a build step — serve the emitted static output with
     // the static-nginx builder (upstream utils/builders/nixpacks.ts).
-    if let Some(ref publish) = ctx.publish_directory.as_deref().filter(|p| !p.is_empty()) {
+    if let Some(publish) = ctx.publish_directory.as_deref().filter(|p| !p.is_empty()) {
         let publish_dir = contained(
             &clone_root(ctx, &ctx.build_dir),
             &ctx.build_dir,

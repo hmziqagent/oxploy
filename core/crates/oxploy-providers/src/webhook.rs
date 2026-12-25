@@ -415,7 +415,7 @@ pub struct BranchChange {
 /// out.
 #[must_use]
 pub fn bitbucket_branch_changes(payload: &serde_json::Value) -> Vec<BranchChange> {
-    let changes = payload["push"]["changes"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let changes = payload["push"]["changes"].as_array().map_or_default(Vec::as_slice);
     changes
         .iter()
         .filter_map(|change| {
@@ -425,8 +425,7 @@ pub fn bitbucket_branch_changes(payload: &serde_json::Value) -> Vec<BranchChange
             }
             let files = new["paths"]
                 .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default()
+                .map_or_default(Vec::as_slice)
                 .iter()
                 .filter_map(|path| path["path"].as_str().map(str::to_owned))
                 .collect();
