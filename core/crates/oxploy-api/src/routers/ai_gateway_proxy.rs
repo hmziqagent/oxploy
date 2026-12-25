@@ -262,8 +262,20 @@ fn reply(status: StatusCode, headers: HeaderMap, body: Body) -> Response {
 
 type Answer = Result<Response, Refused>;
 
-async fn exchange(call: Call, request: reqwest::RequestBuilder, answer: oneshot::Sender<Answer>) {
-    let upstream = match request.send().await {
+async fn exchange(
+    mut call: Call,
+    request: reqwest::RequestBuilder,
+    fallback: Option<reqwest::RequestBuilder>,
+    answer: oneshot::Sender<Answer>,
+) {
+    let mut sent = request.send().await;
+    if let (Ok(refused), Some(fallback)) = (&sent, fallback)
+        && refused.status() == reqwest::StatusCode::BAD_REQUEST
+    {
+        call.strip_usage_chunk = false;
+        sent = fallback.send().await;
+    }
+    let upstream = match sent {
         Ok(upstream) => upstream,
         Err(error) => {
             call.settle(StatusCode::BAD_GATEWAY, None, Usage::default(), "none").await;
@@ -415,12 +427,12 @@ async fn proxy(state: AppState, headers: HeaderMap, endpoint: Endpoint, mut body
     }
     let us_only = body.get("inference_geo").and_then(Value::as_str) == Some("us");
     let input_estimate = estimate_tokens(body.to_string().len()).min(MAX_INPUT_ESTIMATE);
-    let mut strip_usage_chunk = false;
+    let mut as_sent_by_the_client = None;
     let streaming = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
     if endpoint == Endpoint::ChatCompletions && streaming {
         let asked = body.pointer("/stream_options/include_usage").and_then(Value::as_bool);
         if asked != Some(true) {
-            strip_usage_chunk = true;
+            as_sent_by_the_client = Some(body.clone());
             if !body.get("stream_options").is_some_and(Value::is_object) {
                 body["stream_options"] = json!({});
             }
@@ -440,22 +452,27 @@ async fn proxy(state: AppState, headers: HeaderMap, endpoint: Endpoint, mut body
         redirects,
     )
     .map_err(|e| ApiError::Internal(format!("provider client: {e}")))?;
-    let mut request = client.post(&url).json(&body);
-    request = if endpoint.anthropic() {
+    let prepared = |body: &Value| {
+        let request = client.post(&url).json(body);
+        if !endpoint.anthropic() {
+            return request.bearer_auth(&provider_key);
+        }
         let version = headers
             .get("anthropic-version")
             .and_then(|v| v.to_str().ok())
             .unwrap_or(ANTHROPIC_VERSION);
-        request = request.header("x-api-key", &provider_key).header("anthropic-version", version);
+        let mut request =
+            request.header("x-api-key", &provider_key).header("anthropic-version", version);
         for beta in headers.get_all("anthropic-beta") {
             if let Ok(beta) = beta.to_str() {
                 request = request.header("anthropic-beta", beta);
             }
         }
         request
-    } else {
-        request.bearer_auth(&provider_key)
     };
+    let request = prepared(&body);
+    let fallback = as_sent_by_the_client.as_ref().map(prepared);
+    let strip_usage_chunk = fallback.is_some();
 
     let price = price_for(&model, provider.kind == ANTHROPIC_KIND);
     let estimate = if endpoint == Endpoint::CountTokens {
@@ -501,7 +518,7 @@ async fn proxy(state: AppState, headers: HeaderMap, endpoint: Endpoint, mut body
         strip_usage_chunk,
     };
     let (answer, answered) = oneshot::channel();
-    tokio::spawn(exchange(call, request, answer));
+    tokio::spawn(exchange(call, request, fallback, answer));
     answered
         .await
         .map_err(|_| ApiError::Internal("the gateway call ended without an answer".into()))?
