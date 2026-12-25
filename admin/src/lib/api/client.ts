@@ -490,6 +490,14 @@ export const ssoApi = {
 
 	listProviders: () => apiFetch<SsoProvider[]>("/sso/providers"),
 
+	startLink: (providerId: string) =>
+		apiFetch<{
+			binding?: "redirect" | "post";
+			redirect_url?: string;
+			action_url?: string;
+			fields?: { name: string; value: string }[];
+		}>(`/sso/${encodeURIComponent(providerId)}/login?link=true`),
+
 	createProvider: (body: Schema<"CreateSsoProviderRequest">) =>
 		apiFetch<SsoProvider>("/sso/providers", {
 			method: "POST",
