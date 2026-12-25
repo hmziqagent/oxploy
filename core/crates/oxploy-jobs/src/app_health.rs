@@ -570,6 +570,7 @@ async fn record(
     prune(db, &monitored.app.application_id).await?;
 
     if let Some(alert) = counted.alert {
+        let alert = alert.service(&monitored.app.application_id);
         notify_event(db, oxploy_notifications::NotificationEvent::AppUnhealthy, alert).await;
     }
     Ok(())

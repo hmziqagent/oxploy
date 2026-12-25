@@ -516,7 +516,8 @@ async fn check_database_backups(
                 crate::notify_event(
                     db,
                     NotificationEvent::BackupFailed,
-                    backup_missing_message(&row.app_name, &expected_within, last_str.as_deref()),
+                    backup_missing_message(&row.app_name, &expected_within, last_str.as_deref())
+                        .service(&row.app_name),
                 )
                 .await;
                 report.alerted += 1;
@@ -637,7 +638,8 @@ async fn check_volume_backups(
                 crate::notify_event(
                     db,
                     NotificationEvent::BackupFailed,
-                    backup_missing_message(label, &expected_within, last_str.as_deref()),
+                    backup_missing_message(label, &expected_within, last_str.as_deref())
+                        .service(&row.app_name),
                 )
                 .await;
                 report.alerted += 1;

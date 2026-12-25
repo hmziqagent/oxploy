@@ -223,8 +223,10 @@ async fn notify_run_finished(
     error: Option<&str>,
     written: Option<&str>,
 ) {
+    let mut service = None;
     let (name, what) = match schedule::Entity::find_by_id(schedule_id.to_owned()).one(db).await {
         Ok(Some(sched)) => {
+            service = sched.application_id.clone().or_else(|| sched.compose_id.clone());
             let name =
                 if sched.name.trim().is_empty() { schedule_id.to_owned() } else { sched.name };
             let what = if !sched.command.trim().is_empty() {
@@ -255,6 +257,10 @@ async fn notify_run_finished(
         }
     };
 
+    let message = match service {
+        Some(id) => message.service(id),
+        None => message,
+    };
     oxploy_notifications::fanout::notify(db, NotificationEvent::ScheduledTask, message).await;
 }
 

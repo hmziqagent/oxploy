@@ -220,7 +220,8 @@ async fn check_application(state: &AppState, app: &application::Model) -> Applic
             &check.image,
             &remote_digest,
             mode.redeploys(),
-        ),
+        )
+        .service(&app.application_id),
     )
     .await;
     check.action = "notified";
