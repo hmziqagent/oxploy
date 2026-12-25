@@ -3772,15 +3772,7 @@ async fn teardown_on(
             }
         }
         oxploy_domain::RuntimeTarget::Standalone => {
-            let ids =
-                list_standalone_app_containers(ctx.docker(), app_name).await.map_err(|e| {
-                    ApiError::Internal(format!("failed to list standalone containers: {e}"))
-                })?;
-            for cid in ids {
-                if let Err(e) = ctx.docker().remove_container(&cid, true).await {
-                    tracing::warn!(container = %cid, error = %e, "failed to remove standalone container");
-                }
-            }
+            crate::app_teardown::remove_standalone(ctx.docker(), app_name).await?;
         }
     }
     Ok(())

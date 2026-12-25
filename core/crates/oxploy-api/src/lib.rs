@@ -23,6 +23,7 @@
     clippy::manual_let_else,
 )]
 
+mod app_teardown;
 pub mod crypto;
 pub mod docs;
 pub mod error;
