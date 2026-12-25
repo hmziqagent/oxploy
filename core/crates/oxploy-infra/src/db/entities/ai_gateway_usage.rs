@@ -11,8 +11,8 @@ pub struct Model {
     pub id: String,
     /// `project_id`.
     pub project_id: String,
-    /// `key_id`.
-    pub key_id: String,
+    /// `key_id`; none for a call of the panel itself.
+    pub key_id: Option<String>,
     /// `provider_id`.
     pub provider_id: Option<String>,
     pub model: String,

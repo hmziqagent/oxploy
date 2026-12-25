@@ -18,6 +18,7 @@ pub use serde_json::{Value, json};
 
 pub const PASSWORD: &str = "correct horse battery staple 42";
 
+pub mod agent;
 pub mod tenants;
 
 // ---------------------------------------------------------------- fixtures

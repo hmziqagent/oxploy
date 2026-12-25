@@ -7,6 +7,7 @@ pub mod acme;
 pub mod admin;
 pub mod adopt;
 pub mod agent;
+mod agent_run;
 pub mod agent_transport;
 pub mod ai;
 pub mod ai_agents;

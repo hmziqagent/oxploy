@@ -291,7 +291,7 @@ pub async fn key_usage(
             .into_iter()
             .map(|m| UsageResponse {
                 id: m.id,
-                key_id: m.key_id,
+                key_id: m.key_id.unwrap_or_default(),
                 model: m.model,
                 endpoint: m.endpoint,
                 prompt_tokens: m.prompt_tokens,

@@ -442,25 +442,26 @@ async fn process_sentry_event(
     {
         warn!(error = %e, group_id = %group.id, "error alert rules not evaluated");
     }
-    // AIX-003: automatic error-ingestion -> workflow trigger (best-effort).
+    // AIX-003: automatic error-ingestion -> workflow trigger.
+    let application_id = ["application_id", "applicationId"]
+        .iter()
+        .find_map(|key| row.tags.get(*key).and_then(Value::as_str));
     let trigger_event = serde_json::json!({
         "kind": "error_group",
         "error_group_id": group.id,
         "error_event_id": row.id,
         "sentry_event_id": row.sentry_event_id,
+        "application_id": application_id,
         "title": row.title,
         "level": row.level,
+        "platform": row.platform,
+        "culprit": row.culprit,
+        "exception_type": row.exception_type,
+        "exception_value": row.exception_value,
+        "message": row.message,
+        "stacktrace": row.stacktrace,
     });
-    let triggered = crate::routers::ai_agents::trigger_error_workflows_for_project(
-        &state.db,
-        &settings.project_id,
-        trigger_event,
-        state.ai_pr_endpoint(),
-    )
-    .await;
-    if !triggered.is_empty() {
-        tracing::info!(count = triggered.len(), project_id = %settings.project_id, "triggered AI workflows from error ingest");
-    }
+    crate::routers::ai_agents::trigger_error_workflows(state, &settings.project_id, trigger_event);
     Ok(row.sentry_event_id)
 }
 

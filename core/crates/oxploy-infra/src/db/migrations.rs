@@ -155,6 +155,7 @@ mod m20261225_000071_add_azure_devops;
 mod m20261225_000075_ai_gateway_limits;
 mod m20261225_000076_email_suppression;
 mod m20261225_000097_keep_accounts_working;
+mod m20261225_000104_ai_usage_without_key;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -311,6 +312,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000075_ai_gateway_limits::Migration),
             Box::new(m20261225_000076_email_suppression::Migration),
             Box::new(m20261225_000097_keep_accounts_working::Migration),
+            Box::new(m20261225_000104_ai_usage_without_key::Migration),
         ]
     }
 }

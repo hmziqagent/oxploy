@@ -242,8 +242,8 @@ pub async fn admit(
 pub struct Charge {
     /// Project of the key.
     pub project_id: String,
-    /// Key that made the call.
-    pub key_id: String,
+    /// Key that made the call, or none for a call of the panel itself.
+    pub key_id: Option<String>,
     /// Provider that served it.
     pub provider_id: String,
     /// Model billed.
@@ -268,24 +268,26 @@ pub async fn settle(
 ) -> Result<(), DbErr> {
     let txn = db.begin().await?;
     let cost = charge.cost_micro_usd.max(0);
-    ai_gateway_key::Entity::update_many()
-        .col_expr(
-            ai_gateway_key::Column::SpentMicroUsd,
-            Expr::col(ai_gateway_key::Column::SpentMicroUsd).add(cost),
-        )
-        .col_expr(
-            ai_gateway_key::Column::SpentCents,
-            Expr::cust_with_values("(spent_micro_usd + $1 + 9999) / 10000", [cost]),
-        )
-        .col_expr(ai_gateway_key::Column::UpdatedAt, Expr::value(now()))
-        .filter(ai_gateway_key::Column::Id.eq(&charge.key_id))
-        .exec(&txn)
-        .await?;
-    ai_gateway_request::Entity::update_many()
-        .col_expr(ai_gateway_request::Column::ReservedMicroUsd, Expr::value(0_i64))
-        .filter(ai_gateway_request::Column::Id.eq(request_id))
-        .exec(&txn)
-        .await?;
+    if let Some(key_id) = &charge.key_id {
+        ai_gateway_key::Entity::update_many()
+            .col_expr(
+                ai_gateway_key::Column::SpentMicroUsd,
+                Expr::col(ai_gateway_key::Column::SpentMicroUsd).add(cost),
+            )
+            .col_expr(
+                ai_gateway_key::Column::SpentCents,
+                Expr::cust_with_values("(spent_micro_usd + $1 + 9999) / 10000", [cost]),
+            )
+            .col_expr(ai_gateway_key::Column::UpdatedAt, Expr::value(now()))
+            .filter(ai_gateway_key::Column::Id.eq(key_id))
+            .exec(&txn)
+            .await?;
+        ai_gateway_request::Entity::update_many()
+            .col_expr(ai_gateway_request::Column::ReservedMicroUsd, Expr::value(0_i64))
+            .filter(ai_gateway_request::Column::Id.eq(request_id))
+            .exec(&txn)
+            .await?;
+    }
     let usage = charge.usage;
     ai_gateway_usage::ActiveModel {
         id: Set(new_id("aigu")),
@@ -490,13 +492,11 @@ pub async fn find_workflow(
     ai_agent_workflow::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
-/// Create run.
-pub async fn create_run(
-    db: &DatabaseConnection,
+fn new_run(
     workflow: &ai_agent_workflow::Model,
     trigger_event_json: serde_json::Value,
-) -> Result<ai_agent_run::Model, DbErr> {
-    let m = ai_agent_run::ActiveModel {
+) -> ai_agent_run::ActiveModel {
+    ai_agent_run::ActiveModel {
         id: Set(new_id("airun")),
         workflow_id: Set(workflow.id.clone()),
         project_id: Set(workflow.project_id.clone()),
@@ -509,8 +509,16 @@ pub async fn create_run(
         budget_cents: Set(workflow.budget_cents),
         started_at: Set(now()),
         finished_at: Set(None),
-    };
-    m.insert(db).await
+    }
+}
+
+/// Create run.
+pub async fn create_run(
+    db: &DatabaseConnection,
+    workflow: &ai_agent_workflow::Model,
+    trigger_event_json: serde_json::Value,
+) -> Result<ai_agent_run::Model, DbErr> {
+    new_run(workflow, trigger_event_json).insert(db).await
 }
 
 /// Finish run.
@@ -576,6 +584,49 @@ pub async fn append_workflow_memory(
     active.memory_json = Set(mem);
     active.updated_at = Set(now());
     Ok(Some(active.update(db).await?))
+}
+
+/// Create a run for an error, unless the workflow has one in progress or had
+/// one for the same error group within a day.
+pub async fn create_error_run(
+    db: &DatabaseConnection,
+    workflow: &ai_agent_workflow::Model,
+    event: serde_json::Value,
+) -> Result<Option<ai_agent_run::Model>, DbErr> {
+    let txn = db.begin().await?;
+    ai_agent_workflow::Entity::find_by_id(workflow.id.clone()).lock_exclusive().one(&txn).await?;
+    let recent = ai_agent_run::Entity::find()
+        .filter(ai_agent_run::Column::WorkflowId.eq(&workflow.id))
+        .filter(ai_agent_run::Column::StartedAt.gt(now() - time::Duration::days(1)))
+        .all(&txn)
+        .await?;
+    let group = event.get("error_group_id").and_then(serde_json::Value::as_str);
+    let covered = recent.iter().any(|run| {
+        run.status == "running"
+            || group.is_some()
+                && run.trigger_event_json.get("error_group_id").and_then(|g| g.as_str()) == group
+    });
+    if covered {
+        return Ok(None);
+    }
+    let run = new_run(workflow, event).insert(&txn).await?;
+    txn.commit().await?;
+    Ok(Some(run))
+}
+
+/// Fail every run a stopped panel left `running`.
+pub async fn fail_interrupted_runs(db: &DatabaseConnection) -> Result<u64, DbErr> {
+    let done = ai_agent_run::Entity::update_many()
+        .col_expr(ai_agent_run::Column::Status, Expr::value("failed"))
+        .col_expr(
+            ai_agent_run::Column::Error,
+            Expr::value("interrupted: the panel stopped while the run was in progress"),
+        )
+        .col_expr(ai_agent_run::Column::FinishedAt, Expr::value(now()))
+        .filter(ai_agent_run::Column::Status.eq("running"))
+        .exec(db)
+        .await?;
+    Ok(done.rows_affected)
 }
 
 /// Create mcp server.

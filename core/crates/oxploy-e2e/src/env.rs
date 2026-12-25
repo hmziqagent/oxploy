@@ -398,7 +398,6 @@ pub struct Env {
     oidc_port: Option<SocketAddr>,
     s3: Option<SocketAddr>,
     api_port: u16,
-    ai_pr_port: u16,
     postgres_port: Option<u16>,
     sink: Option<Sink>,
     git: Option<GitServer>,
@@ -483,7 +482,6 @@ impl Env {
             s3: None,
             // The port is the bind's when there is one: the server cannot be reached at another.
             api_port: options.bind.map_or_else(free_port, |addr| Ok(addr.port()))?,
-            ai_pr_port: free_port()?,
             postgres_port: None,
             sink: None,
             git: None,
@@ -729,14 +727,6 @@ impl Env {
     #[must_use]
     pub fn telegram_stand_in_url(&self) -> Option<String> {
         self.telegram.as_ref().map(|stand_in| stand_in.url())
-    }
-
-    pub(crate) const fn ai_pr_port(&self) -> u16 {
-        self.ai_pr_port
-    }
-
-    fn ai_pr_url(&self) -> String {
-        format!("http://127.0.0.1:{}/repos/acme/app/pulls", self.ai_pr_port)
     }
 
     /// The Cloudflare API stand-in, where the stack points the panel at.
@@ -2550,7 +2540,6 @@ impl Env {
             // The Cloudflare API stand-in: a DNS provider and a tunnel made
             // through one are proven without a real account (UI-012).
             ("OXPLOY_DNS_API_BASE".to_owned(), self.cloudflare_url()),
-            ("OXPLOY_AI_PR_ENDPOINT".to_owned(), self.ai_pr_url()),
             // The Hetzner API stand-in: a server ordered from the browser is
             // really provisioned over SSH on node B (UI-014).
             ("OXPLOY_HETZNER_API_BASE".to_owned(), self.hetzner_url()),

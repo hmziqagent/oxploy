@@ -4,6 +4,8 @@
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::agent_run::{Run, Tool, redacted};
+use crate::routers::ownership::Visible;
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -139,43 +141,26 @@ fn tool_allowed(allowlist: &Value, tool: &str) -> bool {
     }
 }
 
-/// Execute a workflow run (shared by the API and automatic triggers).
-pub(crate) async fn execute_workflow_run(
-    db: &sea_orm::DatabaseConnection,
-    wf: &oxploy_infra::db::entities::ai_agent_workflow::Model,
+/// Start the work of `run`, which the answer does not wait for. A tool the
+/// workflow does not allow ends the run at once.
+async fn start_run(
+    state: &AppState,
+    wf: oxploy_infra::db::entities::ai_agent_workflow::Model,
+    mut run: oxploy_infra::db::entities::ai_agent_run::Model,
     actor: &str,
-    event: Value,
-    requested_tool: String,
-    pr_endpoint: Option<&str>,
-) -> Result<WorkflowRunResponse, ApiError> {
-    let run = svc::create_run(db, wf, event.clone()).await?;
-    let mut transcript: Vec<Value> = vec![
-        serde_json::json!({"ts": chrono::Utc::now().to_rfc3339(), "type":"run_started", "workflow_id": wf.id, "actor": actor}),
-    ];
-
-    // Budget check
-    let estimated_cost = 10i64;
-    if estimated_cost > wf.budget_cents {
-        transcript.push(serde_json::json!({"type":"budget_exceeded", "budget_cents": wf.budget_cents, "estimated_cents": estimated_cost}));
+    requested_tool: &str,
+    visible: Option<Visible>,
+) -> Result<oxploy_infra::db::entities::ai_agent_run::Model, sea_orm::DbErr> {
+    let mut transcript = vec![serde_json::json!({
+        "ts": chrono::Utc::now().to_rfc3339(), "type": "run_started",
+        "workflow_id": wf.id, "actor": actor,
+    })];
+    let tool = Tool::named(requested_tool)
+        .filter(|_| tool_allowed(&wf.tool_allowlist_json, requested_tool));
+    let Some(tool) = tool else {
+        transcript.push(serde_json::json!({"type": "tool_denied", "tool": requested_tool, "allowlist": wf.tool_allowlist_json}));
         let finished = svc::finish_run(
-            db,
-            &run.id,
-            "budget_exceeded",
-            Value::Array(transcript),
-            None,
-            Some("budget exceeded".into()),
-            0,
-        )
-        .await?
-        .unwrap_or(run);
-        return Ok(run_resp(finished));
-    }
-
-    // Tool allowlist enforcement
-    if !tool_allowed(&wf.tool_allowlist_json, &requested_tool) {
-        transcript.push(serde_json::json!({"type":"tool_denied", "tool": requested_tool, "allowlist": wf.tool_allowlist_json}));
-        let finished = svc::finish_run(
-            db,
+            &state.db,
             &run.id,
             "tool_denied",
             Value::Array(transcript),
@@ -183,88 +168,47 @@ pub(crate) async fn execute_workflow_run(
             Some("tool not allowlisted".into()),
             0,
         )
-        .await?
-        .unwrap_or(run);
-        return Ok(run_resp(finished));
+        .await?;
+        return Ok(finished.unwrap_or(run));
+    };
+    transcript.push(serde_json::json!({"type": "tool_allowed", "tool": requested_tool}));
+    run.transcript_json = Value::Array(transcript.clone());
+    Run {
+        state: state.clone(),
+        id: run.id.clone(),
+        event: run.trigger_event_json.clone(),
+        workflow: wf,
+        tool,
+        visible,
+        transcript,
+        spent_cents: 0,
     }
-    transcript.push(serde_json::json!({"type":"tool_allowed", "tool": requested_tool}));
-
-    // Simulated agent work: analyze event and "open PR" on fake git host.
-    transcript.push(serde_json::json!({"type":"analysis", "message": "Analyzed trigger event and prepared fix proposal (read-only until approved workflow action).", "event": event}));
-    let mut pr_url = None;
-    let spent = estimated_cost;
-    if requested_tool == "open_pr" {
-        if let Some(url) = pr_endpoint {
-            let client = reqwest::Client::new();
-            let resp = client.post(url).json(&serde_json::json!({"title":"Fix error from agent run","run_id": run.id, "project_id": wf.project_id, "event": event})).send().await;
-            match resp {
-                Ok(r) => {
-                    let body_text = r.text().await.unwrap_or_default();
-                    let parsed: Value = serde_json::from_str(&body_text)
-                        .unwrap_or_else(|_| serde_json::json!({"raw": body_text}));
-                    pr_url = parsed
-                        .get("pull_request_url")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .or_else(|| Some(url.to_owned()));
-                    transcript.push(serde_json::json!({"type":"pr_opened", "url": pr_url}));
-                }
-                Err(e) => {
-                    transcript
-                        .push(serde_json::json!({"type":"pr_failed", "error": e.to_string()}));
-                    let finished = svc::finish_run(
-                        db,
-                        &run.id,
-                        "failed",
-                        Value::Array(transcript),
-                        None,
-                        Some(format!("pr failed: {e}")),
-                        spent,
-                    )
-                    .await?
-                    .unwrap_or(run);
-                    return Ok(run_resp(finished));
-                }
-            }
-        } else {
-            pr_url = Some(format!("local://pending-pr/{}", run.id));
-            transcript.push(serde_json::json!({"type":"pr_proposed", "url": pr_url, "note":"No pull request host is configured; PR recorded locally, no direct deploy"}));
-        }
-    }
-
-    // Memory (AIX-009): store last run summary.
-    let _ = svc::append_workflow_memory(
-        db,
-        &wf.id,
-        "last_run",
-        serde_json::json!({"run_id": run.id, "status": "completed", "pr_url": pr_url}),
-    )
-    .await;
-    transcript.push(serde_json::json!({"type":"memory_updated", "key":"last_run"}));
-    transcript.push(serde_json::json!({"type":"run_completed", "spent_cents": spent}));
-
-    // Audit trail (best-effort) - transcript is the full record.
-    let finished =
-        svc::finish_run(db, &run.id, "completed", Value::Array(transcript), pr_url, None, spent)
-            .await?
-            .unwrap_or(run);
-    Ok(run_resp(finished))
+    .launch();
+    Ok(run)
 }
 
-/// Trigger error workflows for a project (best-effort). Called from error ingestion.
-pub(crate) async fn trigger_error_workflows_for_project(
-    db: &sea_orm::DatabaseConnection,
+/// Start the error workflows of a project, without making the error intake
+/// wait. A workflow runs for one error group once a day, and one at a time.
+pub(crate) fn trigger_error_workflows(state: &AppState, project_id: &str, event: Value) {
+    let state = state.clone();
+    let project_id = project_id.to_owned();
+    tokio::spawn(async move {
+        if let Err(error) = run_error_workflows(&state, &project_id, &event).await {
+            tracing::warn!(%error, %project_id, "error workflow trigger failed");
+        }
+    });
+}
+
+async fn run_error_workflows(
+    state: &AppState,
     project_id: &str,
-    event: Value,
-    pr_endpoint: Option<&str>,
-) -> Vec<WorkflowRunResponse> {
-    let Ok(workflows) = svc::list_workflows(db, project_id).await else { return vec![] };
-    let mut out = Vec::new();
-    for wf in workflows.into_iter().filter(|w| w.trigger_kind == "error") {
+    event: &Value,
+) -> Result<(), sea_orm::DbErr> {
+    let workflows = svc::list_workflows(&state.db, project_id).await?;
+    for wf in workflows.into_iter().filter(|w| w.trigger_kind == "error" && w.is_enabled) {
         let requested_tool = if tool_allowed(&wf.tool_allowlist_json, "open_pr") {
             "open_pr".to_owned()
         } else {
-            // pick first allowlisted tool, else open_pr (will be denied with transcript)
             wf.tool_allowlist_json
                 .as_array()
                 .and_then(|a| a.first())
@@ -272,28 +216,17 @@ pub(crate) async fn trigger_error_workflows_for_project(
                 .unwrap_or("open_pr")
                 .to_owned()
         };
-        let mut trigger_event = event.clone();
+        let mut trigger_event = redacted(event);
         if let Value::Object(ref mut m) = trigger_event {
             m.insert("workflow_id".to_owned(), Value::String(wf.id.clone()));
             m.insert("trigger".to_owned(), Value::String("error_ingest".to_owned()));
         }
-        match execute_workflow_run(
-            db,
-            &wf,
-            "error-ingest",
-            trigger_event,
-            requested_tool,
-            pr_endpoint,
-        )
-        .await
-        {
-            Ok(run) => out.push(run),
-            Err(e) => {
-                tracing::warn!(error = ?e, workflow_id = %wf.id, "error workflow trigger failed");
-            }
-        }
+        let Some(run) = svc::create_error_run(&state.db, &wf, trigger_event).await? else {
+            continue;
+        };
+        start_run(state, wf, run, "error-ingest", &requested_tool, None).await?;
     }
-    out
+    Ok(())
 }
 
 /// Run workflow.
@@ -315,16 +248,11 @@ pub async fn run_workflow(
     }
     let event = body.event.unwrap_or_else(|| serde_json::json!({"kind":"manual"}));
     let requested_tool = body.requested_tool.unwrap_or_else(|| "open_pr".to_owned());
-    let result = execute_workflow_run(
-        &state.db,
-        &wf,
-        &auth.user_id(),
-        event,
-        requested_tool,
-        state.ai_pr_endpoint(),
-    )
-    .await?;
-    Ok(Json(result))
+    let visible = Visible::load(&auth, &state.db).await?;
+    let run = svc::create_run(&state.db, &wf, redacted(&event)).await?;
+    let actor = auth.user_id();
+    let run = start_run(&state, wf, run, &actor, &requested_tool, Some(visible)).await?;
+    Ok(Json(run_resp(run)))
 }
 
 /// List runs.
