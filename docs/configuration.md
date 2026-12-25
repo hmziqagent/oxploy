@@ -30,6 +30,15 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | login | --timeout-secs | - | 600 | - | Seconds to wait for the approval before giving up. Defaults to 600 |
 | login | --json | - | false | - | Print the key and where it is saved as one JSON object |
 | login | --help | - | - | - | Print help (see more with '--help') |
+| create-api-key | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme) |
+| create-api-key | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests |
+| create-api-key | --name | - | - | required |  |
+| create-api-key | --scope | - | - | - | `read`, `read:sensitive`, `write`, `deploy` or `root`; repeatable. `read` when none |
+| create-api-key | --project | - | - | - | Limit the key to this project, by its id; repeatable |
+| create-api-key | --service | - | - | - | Limit the key to this service, by its id; repeatable |
+| create-api-key | --expires-in-days | - | - | - |  |
+| create-api-key | --json | - | false | - |  |
+| create-api-key | --help | - | - | - | Print help (see more with '--help') |
 | list | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme) |
 | list | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests |
 | list | --type | - | - | - | Only this kind: `application`, `compose`, or the slug of a database engine |

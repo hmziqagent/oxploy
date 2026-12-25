@@ -20790,6 +20790,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetAzureByIdBranchesParams {
         pub id: String,
+    }
+
+    /// The query of `GetAzureByIdBranches`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAzureByIdBranchesQuery {
         #[doc = "The repository, as `project/repository`."]
         pub repo: String,
     }
@@ -20799,7 +20804,7 @@ pub mod operations {
     pub struct GetAzureByIdBranches;
     impl Operation for GetAzureByIdBranches {
         type Params = GetAzureByIdBranchesParams;
-        type Query = ();
+        type Query = GetAzureByIdBranchesQuery;
         type Body = ();
         type Ok = Vec<schemas::AzureBranchItem>;
 
@@ -20876,6 +20881,11 @@ pub mod operations {
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetAzureByIdRepositoriesParams {
         pub id: String,
+    }
+
+    /// The query of `GetAzureByIdRepositories`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAzureByIdRepositoriesQuery {
         #[doc = "Keep to one project."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub project: Option<String>,
@@ -20886,7 +20896,7 @@ pub mod operations {
     pub struct GetAzureByIdRepositories;
     impl Operation for GetAzureByIdRepositories {
         type Params = GetAzureByIdRepositoriesParams;
-        type Query = ();
+        type Query = GetAzureByIdRepositoriesQuery;
         type Body = ();
         type Ok = Vec<schemas::AzureRepositoryItem>;
 
@@ -47278,7 +47288,7 @@ pub mod operations {
         pub id: String,
     }
 
-    #[doc = "`POST /projects/{id}/observability/status-pages` `POST /projects/{id}/observability/status-pages`. Create a public status page."]
+    #[doc = "`POST /projects/{id}/observability/status-pages` `POST /projects/{id}/observability/status-pages`."]
     #[derive(Debug, Clone, Copy)]
     pub struct PostProjectsByIdObservabilityStatusPages;
     impl Operation for PostProjectsByIdObservabilityStatusPages {

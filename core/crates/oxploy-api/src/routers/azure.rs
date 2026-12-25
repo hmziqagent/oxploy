@@ -56,6 +56,7 @@ pub struct AzureBranchItem {
 
 /// What `GET /azure/{id}/repositories` takes.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct AzureRepositoriesParams {
     /// Keep to one project.
     pub project: Option<String>,
@@ -63,6 +64,7 @@ pub struct AzureRepositoriesParams {
 
 /// What `GET /azure/{id}/branches` takes.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct AzureBranchesParams {
     /// The repository, as `project/repository`.
     pub repo: String,
