@@ -100,6 +100,19 @@ impl AuthUser {
         Ok(())
     }
 
+    /// Require the instance administrator (and `root` scope for an API token):
+    /// owning an organization is not enough.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] otherwise.
+    pub fn require_platform_admin(&self) -> Result<(), ApiError> {
+        if !self.is_platform_admin() {
+            return Err(ApiError::Forbidden("instance administrator access required".to_owned()));
+        }
+        self.require_admin()
+    }
+
     /// Require that the user has admin-level access for read-only admin routes
     /// (allows an admin's read-capable API token while still enforcing owner
     /// admin role).
@@ -837,6 +850,54 @@ fn is_force_password_reset_exempt(parts: &Parts) -> bool {
     matches!(path, "/users/change-password" | "/auth/force-password-reset" | "/auth/logout")
 }
 
+const SECOND_FACTOR_REQUIRED: &str = "a second factor is required on this instance: enrol one \
+     at /dashboard/settings/2fa (POST /auth/2fa/enroll) before doing anything else";
+
+fn is_enrollment_exempt(parts: &Parts) -> bool {
+    let path = parts.uri.path().strip_prefix("/api/v1").unwrap_or_else(|| parts.uri.path());
+    match parts.method {
+        Method::GET => path == "/users/me",
+        Method::POST => matches!(
+            path,
+            "/auth/2fa/enroll"
+                | "/auth/2fa/verify"
+                | "/auth/logout"
+                | "/users/change-password"
+                | "/auth/force-password-reset"
+        ),
+        _ => false,
+    }
+}
+
+pub(crate) async fn own_session_user_id(
+    db: &sea_orm::DatabaseConnection,
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<String>, ApiError> {
+    let Some(token) =
+        headers.get(COOKIE).and_then(|v| v.to_str().ok()).and_then(extract_session_token)
+    else {
+        return Ok(None);
+    };
+    let Some(session) = auth_service::find_session_by_token(db, &hash_session_token(token)).await?
+    else {
+        return Ok(None);
+    };
+    if session.impersonated_by.is_some()
+        || !session_checks_pass(session.is_revoked, session.expires_at, session.last_active_at)
+    {
+        return Ok(None);
+    }
+    let Some(user) = auth_service::find_user_by_id(db, &session.user_id).await? else {
+        return Ok(None);
+    };
+    let banned = user.banned == Some(true)
+        && user.ban_expires.is_none_or(|exp| exp > chrono::Utc::now().naive_utc());
+    if banned || crate::routers::second_factor::must_enroll(db, &user).await? {
+        return Ok(None);
+    }
+    Ok(Some(user.id))
+}
+
 /// Request metadata needed to enforce API token IP allow-lists and
 /// scope-level HTTP method guards.
 struct ApiKeyRequestContext {
@@ -870,29 +931,27 @@ fn is_trusted_proxy_peer(ip: IpAddr) -> bool {
     }
 }
 
-/// Extract the client IP address for API IP allow-list enforcement (IAM-029).
-///
-/// Direct public TCP connections use `ConnectInfo` directly so clients cannot
-/// spoof `X-Forwarded-For`. When the peer is a local/private reverse proxy (or
-/// absent in in-process tests), `X-Forwarded-For` / `X-Real-Ip` are read
-/// before falling back to the peer IP.
 pub(crate) fn extract_client_ip(parts: &Parts) -> Option<IpAddr> {
-    let peer = parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(a)| a.ip().to_canonical());
+    client_ip_from(peer_of(&parts.extensions), &parts.headers)
+}
 
+pub(crate) fn peer_of(extensions: &axum::http::Extensions) -> Option<IpAddr> {
+    extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(a)| a.ip().to_canonical())
+}
+
+pub(crate) fn client_ip_from(
+    peer: Option<IpAddr>,
+    headers: &axum::http::HeaderMap,
+) -> Option<IpAddr> {
     if peer.is_none_or(is_trusted_proxy_peer) {
-        let forwarded = parts
-            .headers
+        let forwarded = headers
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.split(',').next())
             .map(str::trim)
             .and_then(|s| s.parse::<IpAddr>().ok())
             .or_else(|| {
-                parts
-                    .headers
+                headers
                     .get("x-real-ip")
                     .and_then(|v| v.to_str().ok())
                     .map(str::trim)
@@ -905,6 +964,39 @@ pub(crate) fn extract_client_ip(parts: &Parts) -> Option<IpAddr> {
     }
 
     peer
+}
+
+/// The client address of the request, as [`extract_client_ip`] reads it.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientIp(pub Option<IpAddr>);
+
+impl ClientIp {
+    pub(crate) fn text(self) -> Option<String> {
+        self.0.map(|ip| ip.to_string())
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(extract_client_ip(parts)))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClientIpKey;
+
+impl tower_governor::key_extractor::KeyExtractor for ClientIpKey {
+    type Key = IpAddr;
+
+    fn extract<T>(
+        &self,
+        req: &axum::http::Request<T>,
+    ) -> Result<Self::Key, tower_governor::GovernorError> {
+        client_ip_from(peer_of(req.extensions()), req.headers())
+            .ok_or(tower_governor::GovernorError::UnableToExtractKey)
+    }
 }
 
 /// Enforce the instance-wide API IP allow-list for API token requests (IAM-029).
@@ -1122,6 +1214,12 @@ async fn authenticate_api_key_inner(
         ));
     }
 
+    if crate::routers::second_factor::must_enroll(db, &user).await?
+        && !groups_service::is_service_user(db, &user_id).await?
+    {
+        return Err(ApiError::Forbidden(SECOND_FACTOR_REQUIRED.into()));
+    }
+
     if let Some(ref req) = request_ctx {
         enforce_token_method_guard(&req.method, &req.path, &scopes)?;
     }
@@ -1190,6 +1288,13 @@ async fn try_session_cookie(
     // A destructive request of a session proves again when the instance asks
     // for it (IAM-035). An API key is not a session and cannot, so it is
     // held to its scopes alone.
+    if session.impersonated_by.is_none()
+        && !is_enrollment_exempt(parts)
+        && crate::routers::second_factor::must_enroll(db, &user).await?
+    {
+        return Err(ApiError::Forbidden(SECOND_FACTOR_REQUIRED.into()));
+    }
+
     enforce_step_up(db, parts, &session.user_id).await?;
 
     let ctx = resolve_auth_context_from_db(

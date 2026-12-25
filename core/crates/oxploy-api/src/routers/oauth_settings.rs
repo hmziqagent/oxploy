@@ -378,7 +378,7 @@ pub async fn upsert_provider(
     Path(provider): Path<String>,
     Json(body): Json<UpsertOAuthProviderRequest>,
 ) -> Result<Json<OAuthProviderSettingResponse>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     let spec = find_oauth_provider(&provider)
         .ok_or_else(|| ApiError::BadRequest(format!("unsupported OAuth provider '{provider}'")))?;
 
@@ -480,7 +480,7 @@ pub async fn delete_provider(
     State(state): State<AppState>,
     Path(provider): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     let spec = find_oauth_provider(&provider)
         .ok_or_else(|| ApiError::BadRequest(format!("unsupported OAuth provider '{provider}'")))?;
 

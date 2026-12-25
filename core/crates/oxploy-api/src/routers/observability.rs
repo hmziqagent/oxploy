@@ -305,19 +305,6 @@ pub(crate) async fn charge_budget(
     Ok(active.update(&state.db).await?)
 }
 
-/// The visitor address as the nearest proxy names it, for hashing.
-pub(crate) fn client_ip(headers: &HeaderMap) -> String {
-    for name in ["x-forwarded-for", "x-real-ip"] {
-        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
-            let first = v.split(',').next().unwrap_or_default().trim();
-            if !first.is_empty() {
-                return first.to_owned();
-            }
-        }
-    }
-    String::from("unknown")
-}
-
 pub(crate) fn attrs_value(attrs: &obs::Attrs) -> Value {
     let mut map = serde_json::Map::new();
     for (k, v) in attrs {

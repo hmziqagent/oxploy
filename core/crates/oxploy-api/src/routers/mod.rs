@@ -137,6 +137,7 @@ pub mod license;
 pub mod manual_webhook;
 pub mod mcp;
 pub mod scim;
+pub mod second_factor;
 pub mod sso;
 pub mod whitelabel;
 
@@ -281,7 +282,7 @@ fn build_health_routes(rate_limit: bool) -> Router<AppState> {
         tower_governor::governor::GovernorConfigBuilder::default()
             .per_second(30)
             .burst_size(60)
-            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .key_extractor(crate::extractors::ClientIpKey)
             .finish()
             .expect("health rate-limit config"),
     );
@@ -406,7 +407,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             tower_governor::governor::GovernorConfigBuilder::default()
                 .per_second(2)
                 .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .key_extractor(crate::extractors::ClientIpKey)
                 .finish()
                 .expect("auth rate-limit config"),
         );
@@ -529,6 +530,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(sso::get_provider).patch(sso::update_provider).delete(sso::delete_provider),
         )
         .route("/sso/enforce", get(sso::get_enforce_sso).put(sso::set_enforce_sso))
+        .route(
+            "/settings/mfa",
+            get(second_factor::get_mfa_settings).put(second_factor::set_mfa_settings),
+        )
         .route("/sso/trusted-origins", get(sso::get_trusted_origins).put(sso::set_trusted_origins))
         // Projects
         .route("/projects", get(project::list_projects).post(project::create_project))
@@ -1743,6 +1748,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/admin/users/{id}/ban", post(admin::ban_user))
         .route("/admin/users/{id}/unban", post(admin::unban_user))
         .route("/admin/users/{id}/force-password-reset", post(admin::force_password_reset))
+        .route("/admin/users/{id}/sign-out", post(admin::sign_out_user))
+        .route("/admin/users/{id}/sso-identities", get(admin::list_sso_identities))
+        .route("/admin/users/{id}/sso-identities/{identity_id}", delete(admin::unlink_sso_identity))
         .route("/admin/users/{id}/impersonate", post(admin::impersonate_user))
         .route("/admin/impersonation/stop", post(admin::stop_impersonation))
         // AI gateway (P26 AIX-001)
@@ -2269,7 +2277,7 @@ fn build_agent_ingest_routes(state: &AppState, rate_limit: bool) -> Router<AppSt
         tower_governor::governor::GovernorConfigBuilder::default()
             .per_second(4)
             .burst_size(60)
-            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .key_extractor(crate::extractors::ClientIpKey)
             .finish()
             .expect("agent-ingest rate-limit config"),
     );
@@ -2293,7 +2301,7 @@ fn build_whitelabel_public_routes(rate_limit: bool) -> Router<AppState> {
         tower_governor::governor::GovernorConfigBuilder::default()
             .per_second(30)
             .burst_size(60)
-            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .key_extractor(crate::extractors::ClientIpKey)
             .finish()
             .expect("whitelabel-public rate-limit config"),
     );
@@ -2321,7 +2329,7 @@ fn build_public_webhook_routes(state: &AppState, rate_limit: bool) -> Router<App
             tower_governor::governor::GovernorConfigBuilder::default()
                 .per_second(2)
                 .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .key_extractor(crate::extractors::ClientIpKey)
                 .finish()
                 .expect("public-webhook rate-limit config"),
         );
@@ -2347,7 +2355,7 @@ fn build_notification_receiver_routes(state: &AppState, rate_limit: bool) -> Rou
             tower_governor::governor::GovernorConfigBuilder::default()
                 .per_second(1)
                 .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .key_extractor(crate::extractors::ClientIpKey)
                 .finish()
                 .expect("notification-receiver rate-limit config"),
         );
@@ -2373,7 +2381,7 @@ fn build_deploy_token_routes(state: &AppState, rate_limit: bool) -> Router<AppSt
             tower_governor::governor::GovernorConfigBuilder::default()
                 .per_second(2)
                 .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .key_extractor(crate::extractors::ClientIpKey)
                 .finish()
                 .expect("deploy-token rate-limit config"),
         );
