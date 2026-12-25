@@ -935,7 +935,7 @@ async fn send_email_inner(
         kind: Set(if status == svc::EmailStatus::Sent {
             svc::EmailEventKind::Sent.as_str()
         } else {
-            svc::EmailEventKind::Bounced.as_str()
+            svc::EmailEventKind::Failed.as_str()
         }
         .to_owned()),
         meta: Set(json!({"provider_message_id": provider_id, "error": err})),

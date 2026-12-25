@@ -419,3 +419,20 @@ async fn dkim_setup_leaves_a_foreign_record_until_confirmed() {
     let (status, answer) = fx.api("POST", &generate, None).await;
     assert_eq!(status, StatusCode::OK, "an Oxploy record needs no confirmation: {answer}");
 }
+
+#[tokio::test]
+async fn a_send_the_provider_does_not_take_is_recorded_as_failed_not_bounced() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut fx = Fixture::new().await;
+    fx.cast.state.set_ses_api_base("http://127.0.0.1:9");
+    let message = fx.send("a@example.net", "<p>a</p>").await;
+    assert_eq!(message["status"], "failed", "{message}");
+
+    let uri = format!("{}/email/messages/{}/events", fx.services, message["id"].as_str().unwrap());
+    let (status, events) = fx.api("GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{events}");
+    let events = events.to_string();
+    assert!(events.contains("\"failed\"") && !events.contains("bounced"), "{events}");
+}
