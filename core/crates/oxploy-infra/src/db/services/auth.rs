@@ -367,6 +367,8 @@ pub async fn create_api_key(
         updated_at: Set(now),
         permissions: Set(None),
         metadata: Set(None),
+        limit_projects: Set(None),
+        limit_services: Set(None),
         scopes: Set(Some(serde_json::json!(["root"]))),
         legacy_root_warning: Set(false),
         expiration_warning_sent_at: Set(None),
