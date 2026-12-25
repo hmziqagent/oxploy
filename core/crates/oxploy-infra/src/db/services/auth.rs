@@ -6,7 +6,7 @@
 use chrono::Utc;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, DeleteResult,
-    EntityTrait, QueryFilter, QueryOrder, Set,
+    EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 use tracing::instrument;
 use ulid::Ulid;
@@ -100,7 +100,38 @@ pub async fn find_user_by_email(
     db: &DatabaseConnection,
     email: &str,
 ) -> Result<Option<user::Model>, DbErr> {
-    user::Entity::find().filter(user::Column::Email.eq(email)).one(db).await
+    if let Some(exact) = user::Entity::find().filter(user::Column::Email.eq(email)).one(db).await? {
+        return Ok(Some(exact));
+    }
+    let mut matches =
+        user::Entity::find().filter(email_matches(email)).limit(2).all(db).await?.into_iter();
+    Ok(match (matches.next(), matches.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
+    })
+}
+
+/// Whether an account other than `except_id` holds `email`, ignoring case.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
+pub async fn email_taken(
+    db: &impl ConnectionTrait,
+    email: &str,
+    except_id: Option<&str>,
+) -> Result<bool, DbErr> {
+    let mut query = user::Entity::find().filter(email_matches(email));
+    if let Some(id) = except_id {
+        query = query.filter(user::Column::Id.ne(id));
+    }
+    Ok(query.one(db).await?.is_some())
+}
+
+fn email_matches(email: &str) -> sea_orm::sea_query::SimpleExpr {
+    use sea_orm::sea_query::{Expr, Func};
+    Expr::expr(Func::lower(Expr::col(user::Column::Email))).eq(email.to_lowercase())
 }
 
 /// Count total users in the database.
