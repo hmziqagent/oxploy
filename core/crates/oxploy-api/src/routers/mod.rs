@@ -2647,9 +2647,12 @@ pub(crate) async fn remove_engine_container(
 /// `-p --evil` style flag injection). Violations are a 400.
 pub(crate) fn validate_name_arg(name: &str) -> Result<(), crate::error::ApiError> {
     oxploy_domain::validate_app_name(name).map_err(|e| {
-        crate::error::ApiError::BadRequest(format!(
-            "{e} (allowed: lowercase letters, digits, '-', '.', starting with a letter or digit)"
-        ))
+        crate::error::ApiError::BadRequest(match e {
+            oxploy_domain::DomainError::ReservedAppName(_) => e.to_string(),
+            _ => format!(
+                "{e} (allowed: lowercase letters, digits, '-', '.', starting with a letter or digit)"
+            ),
+        })
     })
 }
 

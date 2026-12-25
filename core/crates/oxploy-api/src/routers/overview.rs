@@ -17,6 +17,7 @@
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::ownership;
 use crate::state::AppState;
 use crate::tenancy;
 use axum::{
@@ -324,8 +325,11 @@ async fn scoped_totals(
     let mut deployments_running = 0;
     let mut deployments_queued = 0;
     let mut deployments_total = 0;
-    for row in deployment::Entity::find().all(db).await? {
-        if !holds(&[row.application_id.as_ref(), row.compose_id.as_ref()]) {
+    let reached = ownership::Visible::load(visible.auth, db).await?;
+    let deployments = deployment::Entity::find().all(db).await?;
+    let owners = ownership::DeploymentOwners::load(db, &deployments).await?;
+    for row in deployments {
+        if !owners.owner(&row).visible(visible.auth, &reached) {
             continue;
         }
         deployments_total += 1;
@@ -347,16 +351,7 @@ async fn scoped_totals(
         .all(db)
         .await?
         .iter()
-        .filter(|row| {
-            holds(&[
-                row.compose_id.as_ref(),
-                row.postgres_id.as_ref(),
-                row.mariadb_id.as_ref(),
-                row.mysql_id.as_ref(),
-                row.mongo_id.as_ref(),
-                row.libsql_id.as_ref(),
-            ])
-        })
+        .filter(|row| ownership::backup_owner(row).visible(visible.auth, &reached))
         .count() as u64;
     let servers = server::Entity::find()
         .all(db)
@@ -710,17 +705,8 @@ pub async fn backups(
 
     // Every destination by id: its name and its organization.
     let visible = Visibility::load(&auth, db).await?;
-    let placed: HashMap<String, String> = if visible.is_everything() {
-        HashMap::new()
-    } else {
-        service_rows(db).await?.into_iter().map(|row| (row.id, row.environment_id)).collect()
-    };
-    let sees_service = |service_id: Option<&String>| {
-        visible.is_everything()
-            || service_id.is_some_and(|id| {
-                placed.get(id).is_some_and(|environment| visible.sees(environment, id))
-            })
-    };
+    let reached = ownership::Visible::load(&auth, db).await?;
+    let sees = |owner: ownership::Owner| visible.is_everything() || owner.visible(&auth, &reached);
 
     let destinations = destination::Entity::find()
         .select_only()
@@ -785,7 +771,7 @@ pub async fn backups(
         .into_iter()
         .find_map(|(kind, id)| id.map(|id| (kind, id.to_owned())))
         .unzip();
-        if !sees_service(service_id.as_ref()) {
+        if !sees(ownership::backup_owner(backup)) {
             continue;
         }
         runs.push(OverviewBackup {
@@ -846,7 +832,7 @@ pub async fn backups(
         .into_iter()
         .find_map(|(kind, id)| id.map(|id| (kind, id.to_owned())))
         .unzip();
-        if !sees_service(service_id.as_ref()) {
+        if !sees(ownership::volume_backup_owner(volume)) {
             continue;
         }
         runs.push(OverviewBackup {

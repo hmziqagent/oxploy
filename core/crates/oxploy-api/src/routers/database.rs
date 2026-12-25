@@ -615,6 +615,12 @@ pub async fn create<S: EngineStore>(
         .transpose()?
         .flatten();
 
+    if oxploy_domain::validate::is_panel_container(&body.app_name) {
+        return Err(super::field_validation_error(
+            "app_name",
+            format!("{} is a container of Oxploy itself: choose another name", body.app_name),
+        ));
+    }
     let password =
         encrypt(&body.database_password).map_err(|e| ApiError::Internal(e.to_string()))?;
     let root_password = match body.database_root_password.as_deref() {

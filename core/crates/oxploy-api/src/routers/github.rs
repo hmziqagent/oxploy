@@ -318,7 +318,7 @@ async fn github_webhook_received(
                     instance: instance.as_deref(),
                 },
                 &commit_message,
-                &changed_files,
+                Some(&changed_files),
             )
             .await?;
             if let super::manual_webhook::Delivered::Answer(answer) = delivered {

@@ -285,6 +285,12 @@ async fn signed_applications(
     Ok(Some(signed))
 }
 
+pub(crate) fn ignore_watch_paths(applications: &mut [ApplicationModel]) {
+    for application in applications {
+        application.watch_paths = None;
+    }
+}
+
 /// Carry out a push webhook through the manual secrets of the applications
 /// it names (GIT-014).
 ///
@@ -304,9 +310,9 @@ pub(crate) async fn deliver(
     body: &[u8],
     push: Push<'_>,
     commit_message: &str,
-    changed_files: &[String],
+    changed_files: Option<&[String]>,
 ) -> Result<Delivered, ApiError> {
-    let Some(applications) =
+    let Some(mut applications) =
         signed_applications(state, host, headers, body, |app| names(app, host, &push)).await?
     else {
         return Ok(Delivered::Unsigned);
@@ -319,11 +325,14 @@ pub(crate) async fn deliver(
         })))));
     }
 
+    if changed_files.is_none() {
+        ignore_watch_paths(&mut applications);
+    }
     let triggered = super::git_provider::spawn_deploys_for_apps(
         state,
         host.label(),
         applications,
-        changed_files,
+        changed_files.unwrap_or_default(),
     )
     .await?;
     let count = triggered.len();
@@ -714,7 +723,7 @@ async fn soft_serve_webhook_received(
         body,
         Push { owner: None, repository, branch, instance: None },
         &parsed.commit_message,
-        &changed_files,
+        Some(&changed_files),
     )
     .await?
     {

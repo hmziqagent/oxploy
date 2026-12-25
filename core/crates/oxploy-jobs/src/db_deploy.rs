@@ -839,7 +839,37 @@ fn published_port(port: Option<i32>) -> Option<u16> {
 }
 
 /// Pull the image, start the container with its health check, and wait until it is healthy.
+const SERVICE_ID: &str = "com.oxploy.serviceId";
+
+async fn require_replaceable(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    app_name: &str,
+    own_id: Option<&String>,
+) -> JobResult<()> {
+    let labels =
+        docker.inspect_container(app_name).await?.config.and_then(|c| c.labels).unwrap_or_default();
+    let holder = labels.get(SERVICE_ID);
+    if holder.is_some() && holder == own_id {
+        return Ok(());
+    }
+    let mut in_use = holder.is_none();
+    if let Some(id) = holder {
+        for engine in Engine::ALL {
+            in_use |= oxploy_infra::databases::find_database(db, engine, id).await?.is_some();
+        }
+    }
+    if in_use {
+        return Err(JobError::DeployFailed(format!(
+            "the container {app_name} on this server is not of this database: give the database \
+             another app name, or remove that container"
+        )));
+    }
+    Ok(())
+}
+
 async fn pull_start_and_wait_healthy(
+    db: &DatabaseConnection,
     docker: &DockerClient,
     spec: ContainerSpec<'_>,
 ) -> JobResult<()> {
@@ -877,6 +907,7 @@ async fn pull_start_and_wait_healthy(
         Err(oxploy_infra::error::InfraError::Docker(
             bollard::errors::Error::DockerResponseServerError { status_code: 409, .. },
         )) => {
+            require_replaceable(db, docker, spec.app_name, spec.labels.get(SERVICE_ID)).await?;
             let _ = docker.remove_container(spec.app_name, true).await;
             let again = ContainerRunConfig {
                 name: spec.app_name,
@@ -1556,7 +1587,7 @@ async fn start_container(
 
     let mut labels = HashMap::new();
     labels.insert("com.oxploy.type".into(), engine.slug().to_owned());
-    labels.insert("com.oxploy.serviceId".into(), id.to_owned());
+    labels.insert(SERVICE_ID.into(), id.to_owned());
 
     let mut port_bindings: Vec<(u16, u16, &'static str)> = Vec::new();
     if let (Some(host), Some(mut internal)) =
@@ -1696,6 +1727,7 @@ async fn start_container(
         });
 
     pull_start_and_wait_healthy(
+        db,
         server_ctx.docker(),
         ContainerSpec {
             app_name: &item.app_name,

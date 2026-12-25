@@ -6355,6 +6355,7 @@ async fn azure_push_deploys_by_branch_watch_path_and_password() {
         a.custom_git_url = Set(Some(remote.clone()));
         a.custom_git_branch = Set(Some("main".to_owned()));
         a.manual_webhook_secret_azure = Set(Some(sealed_with(&key, "azure-manual-password")));
+        a.watch_paths = Set(Some(json!(["docs/**"])));
     })
     .await;
 

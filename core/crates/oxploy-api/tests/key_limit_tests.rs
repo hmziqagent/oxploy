@@ -4,6 +4,7 @@ mod common;
 
 use common::tenants::{Estate, tenants};
 use common::*;
+use sea_orm::EntityTrait;
 
 async fn key(state: &AppState, owner: &str, limit: Value) -> String {
     let mut body = json!({ "name": "limited", "scopes": ["root"] });
@@ -83,6 +84,46 @@ const CLOSED: &[&str] = &[
     "/users",
     "/settings",
 ];
+
+#[tokio::test]
+async fn a_limited_key_can_be_saved_after_its_project_is_gone() {
+    if skip_without_database().await {
+        return;
+    }
+    let t = tenants().await;
+    let (state, a) = (&t.state, &t.a);
+    let org = a.org.clone();
+    let other = oxploy_infra::db::services::core::create_project(&state.db, "short".into(), org)
+        .await
+        .unwrap()
+        .project_id;
+    let made = json!({ "name": "k", "scopes": ["root"], "project_ids": [a.project, other] });
+    let made =
+        expect(state, "POST", "/api-keys", &a.token, Some(&made.to_string()), StatusCode::OK).await;
+    let uri = format!("/api-keys/{}", made["id"].as_str().unwrap());
+    let save = async |projects: Value| {
+        let body = json!({ "name": "renamed", "project_ids": projects, "service_ids": [] });
+        call(state, "PATCH", &uri, Some(&a.token), Some(&body.to_string())).await
+    };
+    oxploy_infra::db::entities::project::Entity::delete_by_id(&other)
+        .exec(&state.db)
+        .await
+        .unwrap();
+
+    let (status, value) = save(json!([a.project, other])).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["project_ids"], json!([a.project]), "{value}");
+    let (status, value) = save(json!([a.project, "never-there"])).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{value}");
+
+    oxploy_infra::db::entities::environment::Entity::delete_many().exec(&state.db).await.unwrap();
+    oxploy_infra::db::entities::project::Entity::delete_by_id(&a.project)
+        .exec(&state.db)
+        .await
+        .unwrap();
+    let (status, value) = save(json!([a.project])).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "a limit never falls away: {value}");
+}
 
 #[tokio::test]
 async fn a_key_limited_to_one_project_cannot_reach_another() {

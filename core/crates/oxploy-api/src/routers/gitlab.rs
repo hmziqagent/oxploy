@@ -712,7 +712,7 @@ async fn gitlab_webhook_received(
         body,
         push,
         &commit_message,
-        &changed_files,
+        Some(&changed_files),
     )
     .await?;
     if let super::manual_webhook::Delivered::Answer(answer) = delivered {

@@ -1077,6 +1077,13 @@ pub async fn update_compose(
         body.github_id.as_deref(),
     )
     .await?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Azure,
+        body.azure_devops_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;

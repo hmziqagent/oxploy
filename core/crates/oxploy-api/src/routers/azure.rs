@@ -374,10 +374,8 @@ async fn changed_files(
     account: &azure_devops::Model,
     push: &azure::Push,
     update: &BranchUpdate,
-) -> Vec<String> {
-    let Some(base) = update.old_commit.as_deref() else {
-        return Vec::new();
-    };
+) -> Option<Vec<String>> {
+    let base = update.old_commit.as_deref()?;
     let found = match client_of(state, account) {
         Ok(client) => client
             .changed_files(&push.project, &push.repository, base, &update.new_commit)
@@ -386,13 +384,13 @@ async fn changed_files(
         Err(error) => Err(error),
     };
     match found {
-        Ok(files) => files.unwrap_or_default(),
+        Ok(files) => files,
         Err(error) => {
             warn!(
                 error = %git_provider::detail_of(&error),
-                "the changed files of an Azure DevOps push could not be read; applications with watch paths are not deployed"
+                "the changed files of an Azure DevOps push could not be read; applications with watch paths are deployed without looking at them"
             );
-            Vec::new()
+            None
         }
     }
 }
@@ -455,7 +453,7 @@ async fn received(
                 instance: instance.as_deref(),
             },
             &update.message,
-            &[],
+            None,
         )
         .await;
         match manual {
@@ -472,7 +470,7 @@ async fn received(
             Ok(Delivered::Unsigned) | Err(_) => {}
         }
         for account in &signed {
-            let matching: Vec<ApplicationModel> = apps
+            let mut matching: Vec<ApplicationModel> = apps
                 .iter()
                 .filter(|app| deploys_from(app, account, &remote_key, &update.branch))
                 .cloned()
@@ -483,11 +481,19 @@ async fn received(
             let files = if matching.iter().any(|app| app.watch_paths.is_some()) {
                 changed_files(state, account, &push, update).await
             } else {
-                Vec::new()
+                Some(Vec::new())
             };
+            if files.is_none() {
+                manual_webhook::ignore_watch_paths(&mut matching);
+            }
             triggered.extend(
-                git_provider::spawn_deploys_for_apps(state, "Azure DevOps", matching, &files)
-                    .await?,
+                git_provider::spawn_deploys_for_apps(
+                    state,
+                    "Azure DevOps",
+                    matching,
+                    &files.unwrap_or_default(),
+                )
+                .await?,
             );
         }
     }

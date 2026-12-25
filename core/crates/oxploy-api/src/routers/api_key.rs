@@ -298,6 +298,42 @@ pub(crate) async fn check_limits(
     Ok(())
 }
 
+async fn forget_what_is_gone(
+    db: &sea_orm::DatabaseConnection,
+    known: &ApiKeyResponse,
+    project_ids: &mut Option<Vec<String>>,
+    service_ids: &mut Option<Vec<String>>,
+) -> Result<(), ApiError> {
+    let asked = |ids: &Option<Vec<String>>| ids.as_ref().is_some_and(|ids| !ids.is_empty());
+    let limited = asked(project_ids) || asked(service_ids);
+    if !limited {
+        return Ok(());
+    }
+    let projects: std::collections::HashSet<String> =
+        oxploy_infra::db::services::core::find_all_projects(db)
+            .await?
+            .into_iter()
+            .map(|project| project.project_id)
+            .collect();
+    let services: std::collections::HashMap<String, String> =
+        crate::key_limit::all_services(db).await?.into_iter().collect();
+    let was_known =
+        |known: &Option<Vec<String>>, id: &String| known.as_ref().is_some_and(|k| k.contains(id));
+    if let Some(ids) = project_ids {
+        ids.retain(|id| projects.contains(id) || !was_known(&known.project_ids, id));
+    }
+    if let Some(ids) = service_ids {
+        ids.retain(|id| services.contains_key(id) || !was_known(&known.service_ids, id));
+    }
+    if !asked(project_ids) && !asked(service_ids) {
+        return Err(invalid(
+            "project_ids",
+            "every project and service of this key was deleted: choose another, or revoke the key",
+        ));
+    }
+    Ok(())
+}
+
 fn stored_limits(
     project_ids: Vec<String>,
     service_ids: Vec<String>,
@@ -431,7 +467,7 @@ pub async fn update_api_key(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(body): Json<UpdateApiKeyRequest>,
+    Json(mut body): Json<UpdateApiKeyRequest>,
 ) -> Result<Json<ApiKeyResponse>, ApiError> {
     auth.require_root_if_api_key()?;
     if auth.require_permission(Action::Update, ResourceType::Settings).is_err()
@@ -462,9 +498,11 @@ pub async fn update_api_key(
     let now = chrono::Utc::now().naive_utc();
     let new_expires_at = compute_expires_at(now, body.expires_in_days)?;
     let new_limits = if body.project_ids.is_some() || body.service_ids.is_some() {
+        let current = ApiKeyResponse::from(existing.clone());
+        forget_what_is_gone(&state.db, &current, &mut body.project_ids, &mut body.service_ids)
+            .await?;
         check_limits(&auth, &state.db, body.project_ids.as_deref(), body.service_ids.as_deref())
             .await?;
-        let current = ApiKeyResponse::from(existing.clone());
         Some(stored_limits(
             body.project_ids.or(current.project_ids).unwrap_or_default(),
             body.service_ids.or(current.service_ids).unwrap_or_default(),

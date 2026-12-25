@@ -355,6 +355,45 @@ async fn a_git_account_is_attached_only_by_who_may_use_it() {
 }
 
 #[tokio::test]
+async fn a_stack_clones_with_no_azure_account_of_another_organization() {
+    use oxploy_infra::db::entities::{azure_devops, git_provider};
+    if skip_without_database().await {
+        return;
+    }
+    let t = common::tenants::tenants().await;
+    git_provider::ActiveModel {
+        git_provider_id: Set("alpha-provider".to_owned()),
+        name: Set("alpha".to_owned()),
+        provider_type: Set(GitProviderType::Azure),
+        created_at: Set(String::new()),
+        organization_id: Set(t.a.org.clone()),
+        user_id: Set(t.a.user_id.clone()),
+        shared_with_organization: Set(true),
+        broken_reason: Set(None),
+        broken_at: Set(None),
+    }
+    .insert(&t.state.db)
+    .await
+    .unwrap();
+    azure_devops::ActiveModel {
+        azure_devops_id: Set("alpha-azure".to_owned()),
+        organization_url: Set("https://dev.azure.com/alpha".to_owned()),
+        token: Set(None),
+        webhook_secret: Set(None),
+        git_provider_id: Set("alpha-provider".to_owned()),
+    }
+    .insert(&t.state.db)
+    .await
+    .unwrap();
+    let body = json!({ "azure_devops_id": "alpha-azure" }).to_string();
+    let theirs = format!("/compose/{}", t.b.compose);
+    let (status, value) = call(&t.state, "PATCH", &theirs, Some(&t.b.token), Some(&body)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    let own = format!("/compose/{}", t.a.compose);
+    expect(&t.state, "PATCH", &own, &t.a.token, Some(&body), StatusCode::OK).await;
+}
+
+#[tokio::test]
 async fn host_wide_docker_and_automation_need_the_instance_operator() {
     if skip_without_database().await {
         return;

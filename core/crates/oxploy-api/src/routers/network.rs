@@ -1017,11 +1017,17 @@ pub async fn connect_network(
     Json(body): Json<ConnectNetworkRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    crate::ws::require_container_scope(&state.db, &auth, &body.container_id, None, Action::Update)
-        .await?;
     body.validate()?;
 
     let row = load_network(&state, &id).await?;
+    crate::container_access::require_container_scope(
+        &state,
+        &auth,
+        &body.container_id,
+        row.server_id.as_deref(),
+        Action::Update,
+    )
+    .await?;
     refuse_system_network(&row.name)?;
     let ctx = state.resolve_server(row.server_id.as_deref()).await?;
     let result = ctx
@@ -1069,11 +1075,17 @@ pub async fn disconnect_network(
     Json(body): Json<DisconnectNetworkRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    crate::ws::require_container_scope(&state.db, &auth, &body.container_id, None, Action::Update)
-        .await?;
     body.validate()?;
 
     let row = load_network(&state, &id).await?;
+    crate::container_access::require_container_scope(
+        &state,
+        &auth,
+        &body.container_id,
+        row.server_id.as_deref(),
+        Action::Update,
+    )
+    .await?;
     refuse_system_network(&row.name)?;
     let ctx = state.resolve_server(row.server_id.as_deref()).await?;
     let result = ctx
