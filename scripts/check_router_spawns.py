@@ -60,6 +60,11 @@ ALLOW_LIST: list[tuple[str, str]] = [
         "core/crates/oxploy-api/src/routers/mcp.rs",
         "oneshot(request)",
     ),
+    # why: axum drops a handler with its connection, which would leave a database password half changed.
+    (
+        "core/crates/oxploy-api/src/routers/database.rs",
+        "in_current_span(work)",
+    ),
 ]
 
 

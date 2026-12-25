@@ -36,7 +36,6 @@ pub fn create_file(path: &Path) -> io::Result<std::fs::File> {
 }
 
 #[cfg(all(test, unix))]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 

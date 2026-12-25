@@ -147,7 +147,7 @@ async fn the_runs_of_a_volume_backup_are_listed() {
 
     let (status, queued) =
         json_of(&state, "POST", &format!("/volume-backups/{id}/run"), json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{queued}");
+    assert_eq!(status, StatusCode::ACCEPTED, "{queued}");
 
     let (status, runs) =
         json_of(&state, "GET", &format!("/volume-backups/{id}/executions"), json!({})).await;
@@ -166,13 +166,20 @@ async fn a_promotion_bundle_carries_no_variable_in_clear() {
         return;
     }
     let state = make_state().await;
+    let organization = oxploy_infra::db::services::core::create_organization(
+        &state.db,
+        "Promoted".to_owned(),
+        "test-admin-user-id".to_owned(),
+    )
+    .await
+    .unwrap();
     let (status, server) = json_of(
         &state,
         "POST",
         "/servers",
         json!({
             "name": "promoted-node", "ip_address": "203.0.113.10", "username": "root",
-            "organization_id": "org_1",
+            "organization_id": organization.id,
         }),
     )
     .await;

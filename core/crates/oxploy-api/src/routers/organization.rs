@@ -143,6 +143,7 @@ pub async fn update_organization(
     Json(body): Json<UpdateOrganizationRequest>,
 ) -> Result<Json<OrganizationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Organization)?;
+    require_org_owner_or_admin(&auth, &state, &id).await?;
     body.validate()?;
     let org =
         oxploy_infra::db::services::core::update_organization(&state.db, &id, body.name, body.slug)
@@ -252,6 +253,9 @@ pub async fn list_members(
         .filter(member::Column::OrganizationId.eq(&id))
         .all(&state.db)
         .await?;
+    if !auth.is_platform_admin() && members.iter().all(|m| m.user_id != auth.user_id()) {
+        return Err(ApiError::NotFound(format!("organization {id} not found")));
+    }
     let mut out = Vec::with_capacity(members.len());
     for m in members {
         let email = member_email(&state.db, &m.user_id).await;

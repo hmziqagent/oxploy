@@ -13,9 +13,8 @@ fn absent(label: &str) -> ApiError {
 
 pub fn sees_org(auth: &AuthUser, organization_id: Option<&str>) -> bool {
     match (auth.organization_id(), organization_id) {
-        (None, _) => true,
         (Some(caller), Some(owner)) => caller == owner,
-        (Some(_), None) => auth.is_platform_admin(),
+        (None, _) | (Some(_), None) => auth.is_platform_admin(),
     }
 }
 

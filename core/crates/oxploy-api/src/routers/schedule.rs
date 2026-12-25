@@ -174,7 +174,7 @@ fn map_schedule_type(
 }
 
 /// Create a new schedule.
-// J-40 (run 6): the #[instrument] used to sit on the private
+// J-40 (run 6): the #[instrument(skip_all)] used to sit on the private
 // `map_schedule_type` helper above, leaving this public async handler
 // (CLAUDE.md rule 8) untraced.
 async fn schedule_for(

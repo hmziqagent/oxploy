@@ -149,3 +149,4 @@ ai_gateway_usage.prompt_tokens	public	a counted token number, not text
 ai_gateway_usage.completion_tokens	public	a counted token number, not text
 ai_gateway_usage.total_tokens	public	a counted token number, not text
 sandbox_preview.token_hash	hashed	a SHA-256 hash of the random preview token is stored in oxploy-infra/src/db/services/ai_gateway.rs:596
+volume_backup_execution.file_key	public	the name of the object a run uploaded, not a credential: oxploy-jobs/src/queue.rs

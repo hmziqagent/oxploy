@@ -554,6 +554,8 @@ async fn an_admin_of_one_organization_does_not_administer_another() {
     )
     .await;
     assert!(matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "{status}");
+    let listed = format!("/organizations/{}/members", c.org1);
+    expect(s, "GET", &listed, "owner2-token", None, StatusCode::NOT_FOUND).await;
     let role = json!({ "role": "member" }).to_string();
     let members = format!("/organizations/{}/members/{}/role", c.org1, c.admin1_id);
     let (status, _) = call(s, "PATCH", &members, Some("owner2-token"), Some(&role)).await;
@@ -577,4 +579,25 @@ async fn api_keys_of_another_organization_stay_hidden() {
     expect(s, "DELETE", &uri, "owner2-token", None, StatusCode::NOT_FOUND).await;
     let list = expect(s, "GET", "/api-keys", &c.owner1_token, None, StatusCode::OK).await;
     assert!(list.to_string().contains(&id));
+}
+
+#[tokio::test]
+async fn a_user_removed_from_an_organization_reaches_nothing_of_it() {
+    let c = cast().await;
+    let s = &c.state;
+    let token = "removed-token";
+    let user = ulid::Ulid::new().to_string();
+    add_user(&s.db, &user, "removed@p14.test", "user").await;
+    add_session(&s.db, &user, token).await;
+    let list = expect(s, "GET", "/projects", token, None, StatusCode::OK).await;
+    assert_eq!(list["total"], 0, "{list}");
+    for uri in [
+        format!("/projects/{}", c.p1),
+        format!("/applications/{}", c.app_p1_e1),
+        format!("/projects/{}/environments", c.p1),
+    ] {
+        expect(s, "GET", &uri, token, None, StatusCode::NOT_FOUND).await;
+    }
+    let users = expect(s, "GET", "/users", token, None, StatusCode::OK).await;
+    assert_eq!(users["total"], 1, "{users}");
 }

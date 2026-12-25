@@ -315,12 +315,11 @@ impl AuthUser {
         resource_org_id: &str,
         resource_label: &str,
     ) -> Result<(), ApiError> {
-        if let Some(ref caller_org) = self.ctx.organization_id
-            && caller_org.to_string() != resource_org_id
-        {
-            return Err(ApiError::NotFound(format!("{resource_label} not found")));
-        }
-        Ok(())
+        let same = match &self.ctx.organization_id {
+            Some(caller_org) => caller_org.to_string() == resource_org_id,
+            None => self.is_platform_admin(),
+        };
+        if same { Ok(()) } else { Err(ApiError::NotFound(format!("{resource_label} not found"))) }
     }
 
     /// Whether the caller's resource scope allows access to `project_id`.
@@ -804,10 +803,19 @@ async fn resolve_auth_context_from_db(
         }
     }
 
+    let is_platform_admin = user_role == "admin";
+    if membership.is_none() && !is_platform_admin {
+        resource_access = Some(ResourceAccess {
+            accessed_servers: Some(Vec::new()),
+            accessed_git_providers: Some(Vec::new()),
+            ..ResourceAccess::default()
+        });
+    }
+
     let organization_id = membership
         .as_ref()
         .map(|m| m.organization_id.as_str())
-        .or(active_org_id)
+        .or(active_org_id.filter(|_| is_platform_admin))
         .and_then(|id| OrganizationId::parse(id).ok());
 
     AuthContext {
@@ -823,7 +831,7 @@ async fn resolve_auth_context_from_db(
         // The platform role, before any organization membership is folded
         // into `member_role` above: only `user.role == "admin"` is a
         // platform admin; an organization owner is not one instance-wide.
-        is_platform_admin: user_role == "admin",
+        is_platform_admin,
     }
 }
 
