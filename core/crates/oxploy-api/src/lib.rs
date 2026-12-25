@@ -27,6 +27,7 @@ pub mod crypto;
 pub mod docs;
 pub mod error;
 pub mod extractors;
+mod log_window;
 pub mod middleware;
 pub mod openapi_rust;
 pub mod openapi_typescript;
