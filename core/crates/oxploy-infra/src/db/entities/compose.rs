@@ -34,6 +34,9 @@ pub struct Model {
     pub bitbucket_repository_slug: Option<String>,
     pub bitbucket_owner: Option<String>,
     pub bitbucket_branch: Option<String>,
+    pub azure_project: Option<String>,
+    pub azure_repository: Option<String>,
+    pub azure_branch: Option<String>,
     pub gitea_repository: Option<String>,
     pub gitea_owner: Option<String>,
     pub gitea_branch: Option<String>,
@@ -61,6 +64,8 @@ pub struct Model {
     pub gitlab_id: Option<String>,
     #[sea_orm(column_name = "bitbucketId")]
     pub bitbucket_id: Option<String>,
+    #[sea_orm(column_name = "azureDevopsId")]
+    pub azure_devops_id: Option<String>,
     #[sea_orm(column_name = "giteaId")]
     pub gitea_id: Option<String>,
     #[sea_orm(column_name = "serverId")]

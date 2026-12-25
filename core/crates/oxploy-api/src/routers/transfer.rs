@@ -1655,6 +1655,7 @@ async fn clone_primary_row(
             m.manual_webhook_secret_gitlab = None;
             m.manual_webhook_secret_gitea = None;
             m.manual_webhook_secret_bitbucket = None;
+            m.manual_webhook_secret_azure = None;
             m.manual_webhook_secret_soft_serve = None;
             m.environment_id = target_env_id.to_owned();
             m.server_id = target_server_id;

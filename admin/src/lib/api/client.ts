@@ -2406,6 +2406,37 @@ export const gitProvidersApi = {
 	appPermissions: (id: string) => apiFetch<Schema<"GitHubAppPermissions">>(`/github/${id}/permissions`),
 };
 
+export type AzureAccount = {
+	azure_devops_id: string;
+	organization_url: string;
+	has_token: boolean;
+	has_webhook_secret: boolean;
+};
+
+export type AzureRepository = {
+	project: string;
+	name: string;
+	full_name: string;
+	default_branch: string | null;
+};
+
+export const azureApi = {
+	account: (providerId: string) => apiFetch<AzureAccount>(`/azure/${providerId}/account`),
+	saveAccount: (providerId: string, exists: boolean, body: Record<string, string>) =>
+		apiFetch<AzureAccount>(`/azure/${providerId}/account`, {
+			method: exists ? "PATCH" : "POST",
+			body: JSON.stringify(body),
+		}),
+	repositories: (providerId: string) => apiFetch<AzureRepository[]>(`/azure/${providerId}/repositories`),
+	branches: (providerId: string, repo: string) =>
+		apiFetch<GitBranch[]>(`/azure/${providerId}/branches?repo=${encodeURIComponent(repo)}`),
+	saveProvider: (applicationId: string, body: Record<string, unknown>) =>
+		apiFetch<Application>(`/applications/${applicationId}/save-azure-provider`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+};
+
 // ── Git Source (Repositories, Branches, Provider Forms) ────────────
 
 // J-8: normalized repository shape. The BE repo-listing routes return

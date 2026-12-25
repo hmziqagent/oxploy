@@ -6155,3 +6155,286 @@ async fn build_paths_outside_the_repository_are_refused() {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}: {body}");
     }
 }
+
+async fn insert_azure_account(state: &AppState, provider: &str, id: &str, organization_url: &str) {
+    let key = state.encryption_key.clone().unwrap().as_ref().clone();
+    insert_provider(&state.db, provider, GitProviderType::Azure, MAKER, false).await;
+    oxploy_infra::db::entities::azure_devops::ActiveModel {
+        azure_devops_id: Set(id.to_owned()),
+        organization_url: Set(organization_url.to_owned()),
+        token: Set(Some(sealed_with(&key, "az-secret-token"))),
+        webhook_secret: Set(Some(sealed_with(&key, "azure-hook-password"))),
+        git_provider_id: Set(provider.to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn git_provider_owner_is_the_session_not_the_body() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/git-providers",
+        Some(json!({
+            "name": "owned-by-the-session",
+            "provider_type": "azure",
+            "organization_id": ORG,
+            "user_id": OTHER,
+        })),
+    )
+    .await;
+    assert!(status.is_success(), "{status}: {value}");
+
+    let row = oxploy_infra::db::entities::git_provider::Entity::find()
+        .filter(oxploy_infra::db::entities::git_provider::Column::Name.eq("owned-by-the-session"))
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.user_id, MAKER);
+}
+
+#[tokio::test]
+async fn azure_account_listing_test_and_refusals() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let fake = FakeHttp::start(vec![
+        route(
+            "GET",
+            "/org/_apis/projects",
+            200,
+            r#"{"value":[{"id":"p1","name":"My Project"}]}"#,
+        ),
+        route(
+            "GET",
+            "/org/_apis/git/repositories",
+            200,
+            r#"{"value":[{"id":"r1","name":"api","defaultBranch":"refs/heads/main","project":{"name":"My Project"},"remoteUrl":"x"}]}"#,
+        ),
+        route(
+            "GET",
+            "/org/My%20Project/_apis/git/repositories/api/refs",
+            200,
+            r#"{"value":[{"name":"refs/heads/main","objectId":"aa"}]}"#,
+        ),
+    ])
+    .await;
+    let organization = format!("{}/org", fake.base_url());
+    insert_provider(&state.db, "gp-az", GitProviderType::Azure, MAKER, false).await;
+    let account = json!({
+        "organization_url": organization,
+        "token": "az-secret-token",
+        "webhook_secret": "azure-hook-password",
+    });
+
+    let (status, value, _) =
+        send(&state, OTHER_TOKEN, "POST", "/azure/gp-az/account", Some(account.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/azure/gp-az/account",
+        Some(json!({"organization_url": "http://169.254.169.254/org", "token": "t"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{value}");
+
+    let (status, value, raw) =
+        send(&state, MAKER_TOKEN, "POST", "/azure/gp-az/account", Some(account)).await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    assert_eq!(value["has_token"], true, "{value}");
+    assert_eq!(value["has_webhook_secret"], true, "{value}");
+    assert!(!raw.contains("az-secret-token") && !raw.contains("azure-hook-password"), "{raw}");
+    let row = oxploy_infra::db::entities::azure_devops::Entity::find()
+        .filter(oxploy_infra::db::entities::azure_devops::Column::GitProviderId.eq("gp-az"))
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.token.unwrap().starts_with("enc:"));
+    assert!(row.webhook_secret.unwrap().starts_with("enc:"));
+
+    let (status, value, _) = send(&state, MAKER_TOKEN, "GET", "/azure/gp-az/projects", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value[0]["name"], "My Project", "{value}");
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", "/azure/gp-az/repositories", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value[0]["full_name"], "My Project/api", "{value}");
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", "/azure/gp-az/branches?repo=My%20Project/api", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value[0]["name"], "main", "{value}");
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "POST", "/git-providers/gp-az/test", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["ok"], true, "{value}");
+    let seen = fake.seen().await;
+    assert!(seen.contains("Basic OmF6LXNlY3JldC10b2tlbg=="), "{seen}");
+    assert!(!seen.contains("az-secret-token"), "token sent outside the header: {seen}");
+
+    let asked = fake.count().await;
+    for uri in ["/azure/gp-az/repositories", "/azure/gp-az/account"] {
+        let (status, value, _) = send(&state, OTHER_TOKEN, "GET", uri, None).await;
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            "{uri}: {status} {value}"
+        );
+    }
+    assert_eq!(fake.count().await, asked, "a refused member reached the host");
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/azure/gp-az/account",
+        Some(json!({"organization_url": "https://dev.azure.com/elsewhere"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["has_token"], false, "the token followed the account elsewhere: {value}");
+}
+
+#[tokio::test]
+async fn azure_push_deploys_by_branch_watch_path_and_password() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key = state.encryption_key.clone().unwrap().as_ref().clone();
+    let fake = FakeHttp::start(vec![route(
+        "GET",
+        "/org/My%20Project/_apis/git/repositories/api/diffs/commits",
+        200,
+        r#"{"allChangesIncluded":true,"changes":[{"item":{"path":"/web/a.ts"}}]}"#,
+    )])
+    .await;
+    let organization = format!("{}/org", fake.base_url());
+    insert_azure_account(&state, "gp-azpush", "az-push", &organization).await;
+    let remote = format!("{organization}/My%20Project/_git/api");
+
+    let mut apps = Vec::new();
+    for (name, branch, watched) in [
+        ("azmain-app", "main", "web/**"),
+        ("azdocs-app", "main", "docs/**"),
+        ("azside-app", "side", ""),
+    ] {
+        let app = make_project_env_app(&state, name).await;
+        let (status, value, _) = send(
+            &state,
+            MAKER_TOKEN,
+            "POST",
+            &format!("/applications/{app}/save-azure-provider"),
+            Some(json!({
+                "azure_devops_id": "az-push",
+                "azure_project": "My Project",
+                "azure_repository": "api",
+                "azure_branch": branch,
+                "azure_build_path": "/",
+                "watch_paths": if watched.is_empty() { json!([]) } else { json!([watched]) },
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        apps.push(app);
+    }
+    let manual = make_project_env_app(&state, "azmanual-app").await;
+    update_app(&state, &manual, |a| {
+        a.source_type = Set(oxploy_infra::db::entities::enums::SourceType::Git);
+        a.custom_git_url = Set(Some(remote.clone()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_azure = Set(Some(sealed_with(&key, "azure-manual-password")));
+    })
+    .await;
+
+    let push = |name: &str| {
+        json!({"eventType": "git.push", "resource": {
+            "refUpdates": [{"name": name, "oldObjectId": "aa", "newObjectId": "bb"}],
+            "commits": [{"commitId": "bb", "comment": "change"}],
+            "repository": {"name": "api", "project": {"name": "My Project"}, "remoteUrl": remote},
+        }})
+        .to_string()
+    };
+    let deliver = async |authorization: Option<&str>, body: String| {
+        let headers: Vec<(&str, &str)> =
+            authorization.map(|value| ("authorization", value)).into_iter().collect();
+        send_raw(&state, "POST", "/azure/webhook", &headers, &body).await
+    };
+
+    for authorization in [None, Some("Basic aG9vazp3cm9uZy1wYXNzd29yZA==")] {
+        let (status, value, _) = deliver(authorization, push("refs/heads/main")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{value}");
+    }
+    let (status, value, _) =
+        deliver(Some("Basic aG9vazphenVyZS1ob29rLXBhc3N3b3Jk"), push("refs/tags/main")).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    for app in apps.iter().chain([&manual]) {
+        assert_eq!(deployments_of(&state, app).await, 0);
+    }
+
+    let (status, value, _) =
+        deliver(Some("Basic aG9vazphenVyZS1ob29rLXBhc3N3b3Jk"), push("refs/heads/main")).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(deployments_of(&state, &apps[0]).await, 1, "{value}");
+    assert_eq!(deployments_of(&state, &apps[1]).await, 0, "watch path ignored: {value}");
+    assert_eq!(deployments_of(&state, &apps[2]).await, 0, "branch ignored: {value}");
+    assert_eq!(deployments_of(&state, &manual).await, 0, "{value}");
+
+    let (status, value, _) =
+        deliver(Some("Basic aG9vazphenVyZS1tYW51YWwtcGFzc3dvcmQ="), push("refs/heads/main")).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(deployments_of(&state, &manual).await, 1, "{value}");
+    assert_eq!(deployments_of(&state, &apps[0]).await, 1, "{value}");
+
+    let jobs = jobs_of(&state, &apps[0]).await;
+    assert!(!jobs.is_empty(), "deploy queued no job");
+    for job in &jobs {
+        assert!(!serde_json::to_string(&job.payload).unwrap().contains("az-secret-token"));
+    }
+}
+
+#[tokio::test]
+async fn a_screenshot_of_a_refused_address_is_not_taken() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let app = make_project_env_app(&state, "shot-app").await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "POST", &format!("/applications/{app}/deploy"), Some(json!({})))
+            .await;
+    assert!(status.is_success(), "{value}");
+    let deployment = oxploy_infra::db::entities::deployment::Entity::find()
+        .filter(oxploy_infra::db::entities::deployment::Column::ApplicationId.eq(app.as_str()))
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/deployments/{}/screenshot", deployment.deployment_id),
+        Some(json!({"url": "http://169.254.169.254/latest/meta-data/"})),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    let rows = oxploy_infra::db::entities::deployment_screenshot::Entity::find()
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(rows.is_empty(), "a screenshot was started: {rows:?}");
+}

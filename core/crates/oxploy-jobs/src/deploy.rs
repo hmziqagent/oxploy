@@ -1019,6 +1019,7 @@ async fn run_application_deploy_with_contexts(
                             gitlab: app.gitlab_id.as_deref(),
                             gitea: app.gitea_id.as_deref(),
                             bitbucket: app.bitbucket_id.as_deref(),
+                            azure: app.azure_devops_id.as_deref(),
                         },
                         cancel,
                     )
@@ -2210,6 +2211,7 @@ pub(crate) fn build_compose_git_url(
             | SourceTypeCompose::Gitlab
             | SourceTypeCompose::Gitea
             | SourceTypeCompose::Bitbucket
+            | SourceTypeCompose::Azure
     );
     if of_a_host && let Some(url) = columns.repository.filter(|url| is_own_url(url)) {
         return Ok(url.to_owned());
@@ -2234,6 +2236,7 @@ pub(crate) fn build_compose_git_url(
             let repo = columns.repository.unwrap_or_default();
             Ok(format!("https://bitbucket.org/{owner}/{repo}.git"))
         }
+        SourceTypeCompose::Azure => Ok(String::new()),
         SourceTypeCompose::Gitea => {
             let owner = columns.owner.unwrap_or_default();
             let repo = columns.repository.unwrap_or_default();
@@ -3422,6 +3425,8 @@ pub(crate) struct CloneAccounts<'a> {
     /// The Bitbucket account a `bitbucket` source is cloned with the
     /// credentials of.
     pub bitbucket: Option<&'a str>,
+    /// The Azure DevOps account an `azure` source is cloned with the token of.
+    pub azure: Option<&'a str>,
 }
 
 impl<'a> CloneAccounts<'a> {
@@ -3432,6 +3437,7 @@ impl<'a> CloneAccounts<'a> {
             "gitlab" => self.gitlab,
             "gitea" => self.gitea,
             "bitbucket" => self.bitbucket,
+            "azure" => self.azure,
             _ => None,
         }
     }
@@ -3529,6 +3535,9 @@ async fn clone_through_account(
 ) -> JobResult<CloneSource> {
     use oxploy_infra::db::entities::{bitbucket, gitea, gitlab};
 
+    if source_type == "azure" {
+        return azure_clone(db, account_id, built_url, owner, repository).await;
+    }
     let with = |repo_url: String, credentials: Option<(String, String)>| CloneSource {
         repo_url,
         credentials,
@@ -3588,6 +3597,55 @@ async fn clone_through_account(
     }
 }
 
+async fn azure_clone(
+    db: &DatabaseConnection,
+    account_id: Option<&str>,
+    built_url: &str,
+    owner: Option<&str>,
+    repository: Option<&str>,
+) -> JobResult<CloneSource> {
+    let account = match account_id.filter(|id| !id.is_empty()) {
+        Some(id) => {
+            oxploy_infra::db::entities::azure_devops::Entity::find_by_id(id.to_owned())
+                .one(db)
+                .await?
+        }
+        None => None,
+    };
+    let repository = repository.unwrap_or("");
+    let own = is_own_url(repository);
+    if !own && account.is_none() {
+        return Err(JobError::DeployFailed(
+            "an Azure DevOps source is cloned through its account, and it names none".to_owned(),
+        ));
+    }
+    let repo_url = match &account {
+        Some(account) if !own => oxploy_providers::azure::clone_url(
+            &account.organization_url,
+            owner.unwrap_or(""),
+            repository,
+        ),
+        _ => built_url.to_owned(),
+    };
+    let token = match &account {
+        Some(account) if same_http_host(&repo_url, &account.organization_url) => {
+            oxploy_infra::outbound::check_url(&account.organization_url).map_err(|why| {
+                JobError::DeployFailed(format!(
+                    "the Azure DevOps organization URL is refused: {why}"
+                ))
+            })?;
+            git_token::azure_token(None, account)
+                .map_err(|error| JobError::DeployFailed(error.to_string()))?
+        }
+        _ => None,
+    };
+    Ok(CloneSource {
+        repo_url,
+        credentials: token
+            .map(|token| (oxploy_providers::azure::CLONE_TOKEN_USER.to_owned(), token)),
+    })
+}
+
 /// Where the clone of a compose goes and what it carries, for its deploy and
 /// for the reading of its compose files.
 ///
@@ -3632,6 +3690,7 @@ pub(crate) async fn compose_clone_source(
         SourceTypeCompose::Gitlab => ("gitlab", compose.gitlab_id.as_deref()),
         SourceTypeCompose::Gitea => ("gitea", compose.gitea_id.as_deref()),
         SourceTypeCompose::Bitbucket => ("bitbucket", compose.bitbucket_id.as_deref()),
+        SourceTypeCompose::Azure => ("azure", compose.azure_devops_id.as_deref()),
         _ => ("", None),
     };
     let columns = compose_source_columns(compose);
@@ -3667,6 +3726,11 @@ pub fn compose_source_columns(
             non_empty(compose.bitbucket_repository_slug.as_deref())
                 .or_else(|| non_empty(compose.bitbucket_repository.as_deref())),
             non_empty(compose.bitbucket_branch.as_deref()),
+        ),
+        SourceTypeCompose::Azure => (
+            non_empty(compose.azure_project.as_deref()),
+            non_empty(compose.azure_repository.as_deref()),
+            non_empty(compose.azure_branch.as_deref()),
         ),
         _ => (None, None, None),
     };
@@ -4648,7 +4712,7 @@ fn source_columns(job: &DeployJob) -> SourceColumns<'_> {
 /// and `bitbucket`. `None` for any other source, which reads the shared
 /// columns alone.
 fn of_host<'a>(source: &str, value: Option<&'a str>) -> Option<&'a str> {
-    matches!(source, "gitlab" | "gitea" | "bitbucket").then(|| non_empty(value)).flatten()
+    matches!(source, "gitlab" | "gitea" | "bitbucket" | "azure").then(|| non_empty(value)).flatten()
 }
 
 /// A value that holds something, with the blanks around it taken off.
@@ -4687,6 +4751,7 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
         }
         "gitlab" => format!("https://gitlab.com/{owner}/{repo}.git"),
         "bitbucket" => format!("https://bitbucket.org/{owner}/{repo}.git"),
+        "azure" => String::new(),
         "gitea" => {
             let base = job
                 .gitea_url
@@ -7893,8 +7958,12 @@ mod tests {
             bitbucket_repository: None,
             bitbucket_repository_slug: None,
             bitbucket_owner: None,
+            azure_project: None,
+            azure_repository: None,
+            azure_branch: None,
             bitbucket_branch: None,
             bitbucket_build_path: None,
+            azure_build_path: None,
             username: None,
             password: None,
             docker_image: None,
@@ -7937,6 +8006,7 @@ mod tests {
             gitlab_id: None,
             gitea_id: None,
             bitbucket_id: None,
+            azure_devops_id: None,
             server_id: None,
             network_id: None,
             build_server_id: None,
@@ -8000,6 +8070,7 @@ mod tests {
             manual_webhook_secret_gitlab: None,
             manual_webhook_secret_gitea: None,
             manual_webhook_secret_bitbucket: None,
+            manual_webhook_secret_azure: None,
             manual_webhook_secret_soft_serve: None,
         }
     }
@@ -8428,6 +8499,46 @@ mod tests {
             source.credentials,
             Some(("x-bitbucket-api-token-auth".to_owned(), "bb-api-token-s09".to_owned()))
         );
+
+        oxploy_infra::db::entities::azure_devops::ActiveModel {
+            azure_devops_id: Set("az-s09".to_owned()),
+            organization_url: Set(format!("{fake}/tfs/Coll")),
+            token: Set(Some("az-token-s09".to_owned())),
+            webhook_secret: Set(None),
+            git_provider_id: Set("gp-s09".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let source = clone_through_account(
+            &db,
+            "azure",
+            Some("az-s09"),
+            "",
+            Some("My Project"),
+            Some("api"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.repo_url, format!("{fake}/tfs/Coll/My%20Project/_git/api"));
+        assert_eq!(source.credentials, Some(("oxploy".to_owned(), "az-token-s09".to_owned())));
+
+        let source = clone_through_account(
+            &db,
+            "azure",
+            Some("az-s09"),
+            "https://elsewhere.example.com/x/_git/y",
+            Some("My Project"),
+            Some("https://elsewhere.example.com/x/_git/y"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.repo_url, "https://elsewhere.example.com/x/_git/y");
+        assert_eq!(source.credentials, None, "the token left its own host");
+
+        let refused =
+            clone_through_account(&db, "azure", None, "", Some("My Project"), Some("api")).await;
+        assert!(refused.is_err());
     }
 
     /// P10.S13 (GIT-029): a github job carrying github_host builds its clone
@@ -8531,6 +8642,9 @@ mod tests {
             bitbucket_repository: None,
             bitbucket_repository_slug: None,
             bitbucket_owner: None,
+            azure_project: None,
+            azure_repository: None,
+            azure_branch: None,
             bitbucket_branch: None,
             gitea_repository: None,
             gitea_owner: None,
@@ -8554,6 +8668,7 @@ mod tests {
             github_id: None,
             gitlab_id: None,
             bitbucket_id: None,
+            azure_devops_id: None,
             gitea_id: None,
             server_id: None,
             network_id: None,

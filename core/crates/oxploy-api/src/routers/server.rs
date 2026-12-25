@@ -18,7 +18,7 @@ use oxploy_infra::db::entities::enums::ServerTypeEnum;
 use oxploy_infra::process::LocalExecutor;
 use oxploy_infra::server::ServerExecutor;
 use oxploy_infra::server::provision::CheckStatus;
-use sea_orm::Set;
+use sea_orm::{EntityTrait, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -134,13 +134,12 @@ pub async fn list_servers(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ServerResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::server::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
+    let servers = oxploy_infra::db::entities::server::Entity::find()
+        .order_by_asc(oxploy_infra::db::entities::server::Column::ServerId)
+        .all(&state.db)
+        .await?;
     let caller_org = auth.organization_id();
-    let items: Vec<ServerResponse> = result
-        .data
+    let items: Vec<ServerResponse> = servers
         .into_iter()
         .filter(|s| {
             caller_org.as_ref().is_none_or(|org| s.organization_id == *org)
