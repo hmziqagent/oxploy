@@ -171,6 +171,7 @@ pub mod session_replay;
 pub mod setup_token;
 pub mod slack;
 pub mod ssh_key;
+pub mod sso_email_match;
 pub mod sso_provider;
 pub mod status_incident;
 pub mod status_page;

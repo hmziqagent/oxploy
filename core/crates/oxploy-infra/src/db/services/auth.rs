@@ -11,7 +11,7 @@ use sea_orm::{
 use tracing::instrument;
 use ulid::Ulid;
 
-use crate::db::entities::{account, api_key, member, session, two_factor, user};
+use crate::db::entities::{account, api_key, member, organization, session, two_factor, user};
 
 // ---------------------------------------------------------------------------
 // User Service
@@ -659,14 +659,32 @@ pub async fn replace_backup_codes_if_unchanged(
 /// Falls back to `"default"` if no membership is found.
 #[instrument(skip_all)]
 pub async fn resolve_default_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
-    member::Entity::find()
+    let own = member::Entity::find()
         .filter(member::Column::UserId.eq(user_id))
-        .filter(member::Column::IsDefault.eq(true))
+        .order_by_desc(member::Column::IsDefault)
+        .order_by_asc(member::Column::CreatedAt)
         .one(db)
         .await
         .ok()
         .flatten()
-        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
+        .map(|m| m.organization_id);
+    match own {
+        Some(id) => id,
+        None => {
+            only_organization_id(db).await.ok().flatten().unwrap_or_else(|| "default".to_owned())
+        }
+    }
+}
+
+/// The organization of an instance that has exactly one.
+///
+/// # Errors
+///
+/// When the organizations cannot be read.
+pub async fn only_organization_id(db: &impl ConnectionTrait) -> Result<Option<String>, DbErr> {
+    let mut found = organization::Entity::find().limit(2).all(db).await?;
+    let first = found.pop();
+    Ok(first.filter(|_| found.is_empty()).map(|row| row.id))
 }
 
 /// Find any organization ID for a user (first membership found).
