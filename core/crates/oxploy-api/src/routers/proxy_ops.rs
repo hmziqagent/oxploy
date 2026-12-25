@@ -516,6 +516,7 @@ pub async fn get_server_proxy_overview(
     Path(id): Path<String>,
 ) -> Result<Json<ProxyOverview>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let server_id = server_ref(&state, &id).await?;
     let proxy_type = proxy_sync::server_proxy_type(&state.db, server_id.as_deref()).await?;
     if proxy_type != ProxyType::Traefik {

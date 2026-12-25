@@ -101,6 +101,7 @@ pub async fn run_now(
     State(state): State<AppState>,
 ) -> Result<Json<ImageUpdateReport>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     Ok(Json(run_check(&state).await?))
 }
 

@@ -151,6 +151,7 @@ pub async fn list(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin_read()?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let variables = current(&state).await?.iter().map(response).collect::<Vec<_>>();
     Ok(Json(serde_json::json!({ "variables": variables })))
 }

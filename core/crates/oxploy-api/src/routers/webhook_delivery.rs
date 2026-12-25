@@ -497,6 +497,7 @@ pub async fn list_webhook_deliveries(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<WebhookDeliveryResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let mut condition = Condition::all();
     if let Some(provider) = filters.provider.as_deref().filter(|p| !p.is_empty()) {
         condition = condition.add(webhook_delivery::Column::Provider.eq(provider));

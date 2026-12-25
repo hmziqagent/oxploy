@@ -202,6 +202,7 @@ pub async fn create_peer(
     Json(body): Json<CreatePeerRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let scopes = parse_scopes(&body.scopes, "scopes")?;
     let base_url = body.base_url.trim().trim_end_matches('/').to_owned();
     if !(base_url.starts_with("https://") || base_url.starts_with("http://")) || base_url.len() < 10
@@ -255,6 +256,7 @@ pub async fn list_peers(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let peers = federation_peer::Entity::find().all(&state.db).await?;
     Ok(Json(serde_json::json!({ "peers": peers.iter().map(peer_view).collect::<Vec<_>>() })))
 }
@@ -276,6 +278,7 @@ pub async fn delete_peer(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let peer = peer_of(&state, &id).await?;
     let active: federation_peer::ActiveModel = peer.into();
     active.delete(&state.db).await?;
@@ -302,6 +305,7 @@ pub async fn sync_peer_endpoint(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let peer = peer_of(&state, &id).await?;
     if !peer.enabled {
         return Err(ApiError::Conflict(format!("federation peer {} is disabled", peer.name)));
@@ -332,6 +336,7 @@ pub async fn remote_action(
     Path((peer_id, kind, external_id, action)): Path<(String, String, String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     if !matches!(kind.as_str(), "application" | "compose") {
         return Err(refused("kind", format!("kind must be application or compose: {kind:?}")));
     }
@@ -404,6 +409,7 @@ pub async fn create_grant(
     Json(body): Json<CreateGrantRequest>,
 ) -> Result<Json<GrantIssued>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let scopes = parse_scopes(&body.scopes, "scopes")?;
     let expires_at = match body.expires_in_secs {
         Some(ttl) => {
@@ -455,6 +461,7 @@ pub async fn list_grants(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let grants = federation_grant::Entity::find().all(&state.db).await?;
     Ok(Json(serde_json::json!({
         "grants": grants.iter().map(|g| serde_json::json!({
@@ -493,6 +500,7 @@ pub async fn revoke_grant(
     Json(body): Json<RevokeGrantRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     if !body.confirm {
         return Err(refused("confirm", "must be true: the grant stops working at once".to_owned()));
     }
@@ -1023,6 +1031,8 @@ pub async fn promote_bundle(
     Json(body): Json<PromoteBundleRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
+    auth.require_sensitive_access()?;
     if !body.confirm {
         return Err(refused(
             "confirm",

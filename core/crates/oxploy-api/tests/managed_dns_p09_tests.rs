@@ -490,7 +490,6 @@ async fn managed_dns_a_pass_begun_for_a_stale_address_never_puts_the_record_back
     let hold = Arc::new(tokio::sync::Notify::new());
     *fx.fake.hold_list.lock().unwrap() = Some(hold.clone());
     let state1 = fx.state.clone();
-    let token1 = fx.token.clone();
     let first = tokio::spawn(async move {
         call(
             &state1,
@@ -503,7 +502,6 @@ async fn managed_dns_a_pass_begun_for_a_stale_address_never_puts_the_record_back
     });
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let state2 = fx.state.clone();
-    let token2 = fx.token.clone();
     let second = tokio::spawn(async move {
         call(
             &state2,
