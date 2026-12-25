@@ -681,31 +681,46 @@ pub async fn generate_dkim(
     }))
 }
 
+// why: SES replaces Message-ID and Date, so a signature over them fails at the receiver.
+const DKIM_SIGNED_HEADERS: [&str; 5] = ["from", "to", "subject", "mime-version", "content-type"];
+
 fn sign_dkim(
     private_key_pem: &str,
     selector: &str,
     domain: &str,
-    from: &str,
-    to: &str,
-    subject: &str,
-    body_text: &str,
+    message: &[u8],
 ) -> Result<String, ApiError> {
     let key = RsaPrivateKey::from_pkcs8_pem(private_key_pem)
         .map_err(|e| ApiError::Internal(format!("dkim key parse failed: {e}")))?;
-    let body_hash = svc::dkim_body_hash_base64(body_text);
-    let signed_headers = "from:to:subject";
-    let dkim_unsigned =
-        svc::dkim_signature_header_value_unsigned(selector, domain, signed_headers, &body_hash);
+    let message = std::str::from_utf8(message)
+        .map_err(|e| ApiError::Internal(format!("the built message is not UTF-8: {e}")))?;
+    let (head, body) = message
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| ApiError::Internal("the built message has no body".to_owned()))?;
+    let unfolded = head.replace("\r\n ", " ").replace("\r\n\t", " ");
+    let headers: Vec<(&str, &str)> =
+        unfolded.split("\r\n").filter_map(|line| line.split_once(':')).collect();
+    let mut signed_names = Vec::new();
     let mut canon = String::new();
-    for (name, value) in [("from", from), ("to", to), ("subject", subject)] {
-        canon.push_str(&svc::dkim_canonicalize_header(name, value));
-        canon.push('\n');
+    for name in DKIM_SIGNED_HEADERS {
+        if let Some((_, value)) = headers.iter().find(|(found, _)| found.eq_ignore_ascii_case(name))
+        {
+            canon.push_str(&svc::dkim_canonicalize_header(name, value));
+            canon.push_str("\r\n");
+            signed_names.push(name);
+        }
     }
-    canon.push_str(&svc::dkim_canonicalize_header("dkim-signature", &dkim_unsigned));
+    let unsigned = svc::dkim_signature_header_value_unsigned(
+        selector,
+        domain,
+        &signed_names.join(":"),
+        &svc::dkim_body_hash_base64(body),
+    );
+    canon.push_str(&svc::dkim_canonicalize_header("dkim-signature", &unsigned));
     let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(key);
-    let sig = signer.sign(canon.as_bytes());
-    let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
-    Ok(format!("{dkim_unsigned}{sig_b64}"))
+    let signature = signer.sign(canon.as_bytes());
+    let encoded = base64::engine::general_purpose::STANDARD.encode(signature.to_bytes());
+    Ok(format!("{unsigned}{encoded}"))
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -789,6 +804,11 @@ async fn send_email_inner(
         return Err(refused("from", "from email is not configured".into()));
     }
     let from_name = body.from_name.clone().unwrap_or_else(|| row.from_name.clone());
+    let from_mb = Mailbox::new(
+        (!from_name.is_empty()).then_some(from_name),
+        from_email.parse().map_err(|e| refused("from", format!("invalid from: {e}")))?,
+    );
+    let to_mb: Mailbox = to.parse().map_err(|e| refused("to", format!("invalid to: {e}")))?;
 
     let at = now();
     let msg_id = new_id();
@@ -828,15 +848,6 @@ async fn send_email_inner(
         return Ok(Json(message_view(&message_row)));
     }
 
-    // Build message
-    let from_mb: Mailbox = if from_name.is_empty() {
-        from_email.parse().map_err(|e| refused("from", format!("invalid from: {e}")))?
-    } else {
-        format!("{from_name} <{from_email}>")
-            .parse()
-            .map_err(|e| refused("from", format!("invalid from: {e}")))?
-    };
-    let to_mb: Mailbox = to.parse().map_err(|e| refused("to", format!("invalid to: {e}")))?;
     let rfc822_msg_id = format!(
         "<{}.{}@{}>",
         msg_id,
@@ -859,6 +870,7 @@ async fn send_email_inner(
         builder = builder
             .message_id(Some(rfc822_msg_id.trim_matches(|c| c == '<' || c == '>').to_owned()));
         builder
+            .header(lettre::message::header::ContentType::TEXT_PLAIN)
             .body(plain_body.clone())
             .map_err(|e| ApiError::Internal(format!("build email failed: {e}")))?
     } else {
@@ -873,33 +885,17 @@ async fn send_email_inner(
             .map_err(|e| ApiError::Internal(format!("build email failed: {e}")))?
     };
 
-    // DKIM signing (best-effort when configured)
     let mut final_bytes = built.formatted();
     if !row.dkim_private_key_encrypted.is_empty()
         && !row.dkim_selector.is_empty()
         && !row.email_domain.is_empty()
     {
         let pem = decrypt_secret(state, &row.dkim_private_key_encrypted)?;
-        // Sign using the canonicalized body we sent
-        let sign_body = if html_body.is_empty() { plain_body.clone() } else { html_body.clone() };
-        match sign_dkim(
-            &pem,
-            &row.dkim_selector,
-            &row.email_domain,
-            &from_email,
-            &to,
-            &body.subject,
-            &sign_body,
-        ) {
-            Ok(sig_header) => {
-                // Prepend DKIM-Signature header to the raw message
-                let mut with_dkim = format!(
-                    "DKIM-Signature: {sig_header}
-"
-                )
-                .into_bytes();
-                with_dkim.extend_from_slice(&final_bytes);
-                final_bytes = with_dkim;
+        match sign_dkim(&pem, &row.dkim_selector, &row.email_domain, &final_bytes) {
+            Ok(signature) => {
+                let mut signed = format!("DKIM-Signature: {signature}\r\n").into_bytes();
+                signed.extend_from_slice(&final_bytes);
+                final_bytes = signed;
             }
             Err(e) => {
                 tracing::warn!(error = ?e, "DKIM signing failed; sending unsigned");
