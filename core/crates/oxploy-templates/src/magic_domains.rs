@@ -24,12 +24,7 @@ pub struct DomainRow<'a> {
     pub key: i32,
 }
 
-/// The value of every host and URL variable of `scan` that a domain answers
-/// for. A variable with a port follows the domain of that port; one without
-/// follows a domain of a port its name declares, else any domain of its
-/// service when the service has no other name. Of several, the primary one
-/// wins, then a host of the user's own over a generated `sslip.io` one, then
-/// the oldest. A variable with no such domain is not in the answer.
+/// The value of every host and URL variable of `scan` that a domain answers for.
 #[must_use]
 pub fn follow(scan: &MagicScan, rows: &[DomainRow<'_>]) -> BTreeMap<String, String> {
     let domain_variables: Vec<(&str, &MagicVariable)> = scan
