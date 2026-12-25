@@ -413,6 +413,14 @@ pub(crate) async fn materialize_magic_variables(
         if domains.iter().any(|row| row.host == magic.host && row.path == magic.path) {
             continue;
         }
+        let organization =
+            crate::host_claim::organization_of_environment(tx, &current.environment_id).await?;
+        if let Some(organization) = organization
+            && let Some(taken) =
+                crate::host_claim::host_taken(tx, &magic.host, &organization).await?
+        {
+            return Err(JobError::Other(format!("{}: {taken}", magic.host)));
+        }
         domain::ActiveModel {
             domain_id: Set(oxploy_infra::db::services::core::generate_id()),
             host: Set(magic.host.clone()),

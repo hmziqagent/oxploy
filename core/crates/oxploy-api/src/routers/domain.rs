@@ -586,6 +586,22 @@ pub async fn create_domain(
     Ok(Json(create_domain_row(&state, body).await?))
 }
 
+async fn refuse_taken_host(
+    db: &sea_orm::DatabaseConnection,
+    host: &str,
+    application_id: Option<&str>,
+    compose_id: Option<&str>,
+) -> Result<(), ApiError> {
+    use oxploy_jobs::host_claim::{host_taken, organization_of_target};
+    let Some(organization) = organization_of_target(db, application_id, compose_id).await? else {
+        return Ok(());
+    };
+    match host_taken(db, host, &organization).await? {
+        Some(taken) => Err(ApiError::Conflict(taken.to_string())),
+        None => Ok(()),
+    }
+}
+
 /// Create a domain row and apply it to the live proxy config.
 ///
 /// The import of a discovered router takes this path too (PRX-021), so an
@@ -640,6 +656,14 @@ pub(crate) async fn create_domain_row(
         proxy_sync::require_forward_auth_deployed(&state.db, body.application_id.as_deref())
             .await?;
     }
+
+    refuse_taken_host(
+        &state.db,
+        &body.host,
+        body.application_id.as_deref(),
+        body.compose_id.as_deref(),
+    )
+    .await?;
 
     let domain_model = oxploy_infra::db::services::infra::create_domain(
         &state.db,
@@ -943,6 +967,16 @@ pub async fn update_domain(
     if body.forward_auth_enabled.unwrap_or(existing.forward_auth_enabled) {
         proxy_sync::require_forward_auth_deployed(&state.db, existing.application_id.as_deref())
             .await?;
+    }
+
+    if let Some(host) = body.host.as_deref() {
+        refuse_taken_host(
+            &state.db,
+            host,
+            existing.application_id.as_deref(),
+            existing.compose_id.as_deref(),
+        )
+        .await?;
     }
 
     let mut active: oxploy_infra::db::entities::domain::ActiveModel = existing.clone().into();

@@ -2107,6 +2107,17 @@ pub struct CreatePageRequest {
 }
 
 /// `POST /projects/{id}/observability/status-pages`.
+async fn refuse_taken_host(
+    state: &AppState,
+    host: &str,
+    project: &oxploy_infra::db::entities::project::Model,
+) -> Result<(), ApiError> {
+    match oxploy_jobs::host_claim::host_taken(&state.db, host, &project.organization_id).await? {
+        Some(taken) => Err(ApiError::Conflict(taken.to_string())),
+        None => Ok(()),
+    }
+}
+
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/observability/status-pages", operation_id = "observability_create_status_page", tag = "observability", params(("id" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn create_status_page(
@@ -2127,6 +2138,9 @@ pub async fn create_status_page(
         .as_deref()
         .map(oxploy_domain::managed_dns::normalize_host)
         .filter(|s| !s.is_empty());
+    if let Some(host) = domain.as_deref() {
+        refuse_taken_host(&state, host, &proj).await?;
+    }
     let row = status_page::ActiveModel {
         id: Set(new_id()),
         settings_id: Set(settings.id.clone()),
@@ -2281,6 +2295,7 @@ pub async fn update_status_page(
     let domain_changed = body.domain.is_some();
     if let Some(v) = body.domain {
         let v = oxploy_domain::managed_dns::normalize_host(&v);
+        refuse_taken_host(&state, &v, &proj).await?;
         active.domain = Set(if v.is_empty() { None } else { Some(v) });
     }
     let published_changed = body.published.is_some();
