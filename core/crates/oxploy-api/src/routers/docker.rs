@@ -852,6 +852,9 @@ pub struct EventsParams {
     pub since: Option<u64>,
     /// Maximum number of events returned (default 100, capped at 500).
     pub limit: Option<usize>,
+    /// Leave out the events of health checks (`exec_*` and `health_status`)
+    /// before the limit is applied (default true).
+    pub hide_health_checks: Option<bool>,
     /// Target server ID (`None`, empty, or `"local"` selects the local daemon).
     #[serde(default)]
     pub server_id: Option<String>,
@@ -880,8 +883,9 @@ pub async fn get_events(
 
     let since = params.since.unwrap_or(300).min(3600);
     let limit = params.limit.unwrap_or(100).clamp(1, 500);
-    let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
-    let result = ctx.docker().recent_events(since, limit).await;
+    let ctx = state.resolve_server(params.server_id.as_deref()).await?;
+    let hide = params.hide_health_checks.unwrap_or(true);
+    let result = ctx.docker().recent_events(since, limit, hide).await;
     ctx.close().await;
     let events =
         result.map_err(|e| ApiError::Upstream(format!("failed to collect docker events: {e}")))?;

@@ -9,7 +9,7 @@
 //! - Public auth endpoints (login, register, forgot-password, reset-password)
 //! - WebSocket upgrade requests (any request with `Connection: Upgrade`)
 
-use axum::extract::Request;
+use axum::extract::{MatchedPath, Request};
 use axum::http::{HeaderMap, Method};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -66,6 +66,9 @@ pub async fn audit_middleware_with_state(
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
     let headers = req.headers().clone();
+    let secret_in_path = req.extensions().get::<MatchedPath>().is_none_or(|matched| {
+        matched.as_str().split('/').any(|segment| matches!(segment, "{token}" | "{refresh_token}"))
+    });
 
     // Skip WebSocket upgrade requests.
     if is_ws_upgrade(&headers) {
@@ -117,7 +120,7 @@ pub async fn audit_middleware_with_state(
     // Determine action and resource type from the request.
     let action = method_to_action(&method);
     let resource_type = path_to_resource_type(&path);
-    let resource_id = path_to_resource_id(&path);
+    let resource_id = path_to_resource_id(&path).filter(|_| !secret_in_path);
 
     // Build the audit log entry.
     let entry = audit_log::ActiveModel {

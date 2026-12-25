@@ -55,6 +55,23 @@ const VOLUME_HELPER_STDERR_LIMIT: usize = 65_536;
 /// Trivy JSON report must arrive entire, or the settings/report past the cut vanish.
 const EXEC_CAPTURE_LIMIT: usize = 8 << 20;
 
+fn window_options(
+    tail: Option<u64>,
+    since: Option<i64>,
+    until: Option<i64>,
+) -> bollard::query_parameters::LogsOptions {
+    let tail = tail.map_or_else(|| "all".to_owned(), |tail| tail.to_string());
+    let mut builder =
+        LogsOptionsBuilder::default().stdout(true).stderr(true).timestamps(true).tail(&tail);
+    if let Some(since) = since.and_then(|at| i32::try_from(at).ok()) {
+        builder = builder.since(since);
+    }
+    if let Some(until) = until.and_then(|at| i32::try_from(at).ok()) {
+        builder = builder.until(until);
+    }
+    builder.build()
+}
+
 async fn collect_log_tail<S>(stream: S, max_bytes: usize) -> Result<String, InfraError>
 where
     S: Stream<Item = Result<LogOutput, bollard::errors::Error>>,
@@ -599,6 +616,30 @@ impl DockerClient {
             builder = builder.since(ts_i32);
         }
         self.docker.logs(id, Some(builder.build()))
+    }
+
+    /// Read a container's log lines, each with its timestamp in front.
+    /// `since` and `until` are UNIX timestamps and `tail` of `None` is every line.
+    #[instrument(skip(self))]
+    pub fn container_logs_window(
+        &self,
+        id: &str,
+        tail: Option<u64>,
+        since: Option<i64>,
+        until: Option<i64>,
+    ) -> impl Stream<Item = Result<LogOutput, bollard::errors::Error>> {
+        self.docker.logs(id, Some(window_options(tail, since, until)))
+    }
+
+    /// Read a Swarm service's log lines, each with its timestamp in front.
+    #[instrument(skip(self))]
+    pub fn service_logs_window(
+        &self,
+        service_id: &str,
+        tail: Option<u64>,
+        since: Option<i64>,
+    ) -> impl Stream<Item = Result<LogOutput, bollard::errors::Error>> {
+        self.docker.service_logs(service_id, Some(window_options(tail, since, None)))
     }
 
     /// Fetch container logs WITHOUT follow semantics: the stream terminates
@@ -3061,6 +3102,7 @@ impl DockerClient {
         &self,
         since_secs: u64,
         limit: usize,
+        hide_health_checks: bool,
     ) -> Result<Vec<bollard::models::EventMessage>, InfraError> {
         use futures_util::StreamExt;
 
@@ -3077,6 +3119,7 @@ impl DockerClient {
         let mut events = Vec::new();
         while let Some(item) = stream.next().await {
             match item {
+                Ok(event) if hide_health_checks && is_health_check_event(&event) => {}
                 Ok(event) => {
                     if events.len() < limit {
                         events.push(event);
@@ -3325,6 +3368,13 @@ impl AttachedContainer {
     pub async fn cleanup(self) {
         let _ = self.docker.remove_container(&self.container_id, true).await;
     }
+}
+
+fn is_health_check_event(event: &bollard::models::EventMessage) -> bool {
+    event
+        .action
+        .as_deref()
+        .is_some_and(|action| action.starts_with("exec_") || action.starts_with("health_status"))
 }
 
 #[cfg(test)]

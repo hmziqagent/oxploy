@@ -1250,6 +1250,9 @@ async fn build_railpack(
     let plan_path = plan_dir.join(RAILPACK_PLAN_FILE);
     let info_path = plan_dir.join(RAILPACK_INFO_FILE);
 
+    keep_health_check_packages(&ctx.build_dir)
+        .await
+        .map_err(|e| JobError::BuildFailed(format!("railpack.json could not be written: {e}")))?;
     let effective_env = railpack_effective_env(ctx);
     let prepare_args = railpack_prepare_args(ctx, &plan_path, &info_path, &effective_env);
     debug_log(ctx, &format!("railpack {}", redact_cli_args(&prepare_args))).await;
@@ -1311,7 +1314,47 @@ fn railpack_effective_env(ctx: &BuildContext) -> HashMap<String, String> {
     if let Some(cmd) = non_empty_trimmed(ctx.start_command.as_deref()) {
         env.insert("RAILPACK_START_CMD".to_owned(), cmd.to_owned());
     }
+    add_health_check_packages(&mut env);
     env
+}
+
+const HEALTH_CHECK_PACKAGES: [&str; 2] = ["curl", "wget"];
+
+fn add_health_check_packages(env: &mut HashMap<String, String>) {
+    let asked = env.entry("RAILPACK_DEPLOY_APT_PACKAGES".to_owned()).or_default();
+    let mut packages: Vec<&str> = asked.split_whitespace().collect();
+    if !packages.contains(&"...") {
+        packages.insert(0, "...");
+    }
+    for package in HEALTH_CHECK_PACKAGES {
+        if !packages.contains(&package) {
+            packages.push(package);
+        }
+    }
+    *asked = packages.join(" ");
+}
+
+async fn keep_health_check_packages(build_dir: &Path) -> std::io::Result<()> {
+    let path = build_dir.join("railpack.json");
+    let is_file = tokio::fs::symlink_metadata(&path).await.is_ok_and(|found| found.is_file());
+    if !is_file {
+        return Ok(());
+    }
+    let written = tokio::fs::read(&path).await?;
+    let Ok(mut config) = serde_json::from_slice::<serde_json::Value>(&written) else {
+        return Ok(());
+    };
+    let Some(packages) =
+        config.pointer_mut("/deploy/aptPackages").and_then(serde_json::Value::as_array_mut)
+    else {
+        return Ok(());
+    };
+    for package in HEALTH_CHECK_PACKAGES {
+        if !packages.iter().any(|kept| kept == package) {
+            packages.push(package.into());
+        }
+    }
+    tokio::fs::write(&path, serde_json::to_vec_pretty(&config)?).await
 }
 
 /// Build the `railpack prepare` argument vector (pure).
@@ -2041,6 +2084,31 @@ mod tests {
         assert!(!railpack.contains_key("RAILPACK_INSTALL_CMD"));
         assert!(!railpack.contains_key("RAILPACK_BUILD_CMD"));
         assert!(!railpack.contains_key("RAILPACK_START_CMD"));
+    }
+
+    #[test]
+    fn a_railpack_image_keeps_what_the_health_check_runs() {
+        let mut ctx = base_ctx();
+        let packages = |ctx: &BuildContext| {
+            railpack_effective_env(ctx).remove("RAILPACK_DEPLOY_APT_PACKAGES").unwrap()
+        };
+        assert_eq!(packages(&ctx), "... curl wget");
+        ctx.env_vars.insert("RAILPACK_DEPLOY_APT_PACKAGES".to_owned(), "ffmpeg curl".to_owned());
+        assert_eq!(packages(&ctx), "... ffmpeg curl wget");
+    }
+
+    #[tokio::test]
+    async fn a_railpack_file_that_names_packages_gets_the_health_check_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("railpack.json");
+        keep_health_check_packages(dir.path()).await.unwrap();
+        assert!(!file.exists());
+
+        std::fs::write(&file, r#"{"deploy":{"aptPackages":["ffmpeg","wget"]}}"#).unwrap();
+        keep_health_check_packages(dir.path()).await.unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(written["deploy"]["aptPackages"], serde_json::json!(["ffmpeg", "wget", "curl"]));
     }
 
     #[test]

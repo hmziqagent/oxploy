@@ -36,6 +36,7 @@ pub mod github_app;
 mod image_labels;
 mod instance;
 pub mod job;
+pub mod log_cleanup;
 pub mod monitoring;
 pub mod observability;
 mod orphan;

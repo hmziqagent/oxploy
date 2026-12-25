@@ -18,6 +18,7 @@
 use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::log_window::{LogRange, read_window};
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::response::IntoResponse as _;
@@ -2200,8 +2201,10 @@ pub struct ReadLogsParams {
     /// How many lines at most.
     #[serde(default = "default_tail")]
     pub tail: u64,
-    /// Only lines emitted after this UNIX timestamp.
-    pub since: Option<i64>,
+    /// Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`.
+    pub since: Option<String>,
+    /// Only lines at or before this time, in the same forms as `since`.
+    pub until: Option<String>,
     /// A case-insensitive substring only matching lines have.
     pub search: Option<String>,
 }
@@ -2229,20 +2232,17 @@ pub async fn read_logs<S: EngineStore>(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
     let item = load::<S>(&state.db, &id).await?;
+    let range = LogRange::parse(params.tail, params.since.as_deref(), params.until.as_deref())?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
-    let log_stream = ctx.docker().container_logs_once(&item.app_name, params.tail, params.since);
-    use futures::StreamExt;
-    let logs: Vec<String> = log_stream
-        .filter_map(|item| async move {
-            match item {
-                Ok(lo) => Some(lo.to_string()),
-                Err(_) => None,
-            }
-        })
-        .take(500)
-        .collect()
-        .await;
-    let mut logs = logs.join("");
+    let stream = ctx.docker().container_logs_window(
+        &item.app_name,
+        range.docker_tail(),
+        range.since_secs(),
+        range.until_secs(),
+    );
+    let (window, _) = read_window(stream, range).await;
+    ctx.close().await;
+    let mut logs = window.lines.join("");
     if let Some(term) = params.search.as_deref().filter(|t| !t.is_empty()) {
         let lower = term.to_lowercase();
         logs = logs
@@ -2251,7 +2251,12 @@ pub async fn read_logs<S: EngineStore>(
             .collect::<Vec<_>>()
             .join("\n");
     }
-    Ok(Json(serde_json::json!({ "logs": logs })))
+    Ok(Json(serde_json::json!({
+        "logs": logs,
+        "truncated": window.truncated,
+        "first_timestamp": window.first_timestamp,
+        "last_timestamp": window.last_timestamp,
+    })))
 }
 
 /// The body of `POST /{engine}/{id}/move`.

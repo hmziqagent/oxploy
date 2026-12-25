@@ -238,6 +238,9 @@ impl JobScheduler {
         if let Err(e) = self.register_traffic_cron().await {
             warn!(error = %e, "failed to register traffic analytics collector cron");
         }
+        if let Err(e) = self.register_log_cleanup_cron().await {
+            warn!(error = %e, "failed to register log cleanup cron");
+        }
         // The health monitor of the applications (OBS-023): every 15 seconds,
         // each application that has a policy and is due.
         if let Err(e) = self.register_app_health_cron().await {
@@ -671,6 +674,33 @@ impl JobScheduler {
             .await
             .map_err(|e| JobError::Other(format!("failed to add traffic analytics cron: {e}")))?;
         info!("registered traffic analytics collector cron ({})", crate::traffic::COLLECT_CRON);
+        Ok(())
+    }
+
+    /// Register the tick that empties the access log when the schedule of the
+    /// `log_cleanup_cron` setting is due.
+    #[instrument(skip(self))]
+    pub async fn register_log_cleanup_cron(&self) -> Result<(), JobError> {
+        let collector = Arc::new(crate::traffic::TrafficCollector::new());
+        let db = self.db.clone();
+        let data_dir = self.data_dir.clone();
+
+        let job = Job::new_async(crate::log_cleanup::TICK_CRON, move |_uuid, _l| {
+            let collector = Arc::clone(&collector);
+            let db = db.clone();
+            let data_dir = data_dir.clone();
+            Box::pin(async move {
+                let now = chrono::Utc::now();
+                Box::pin(crate::log_cleanup::tick(&db, &collector, &data_dir, now)).await;
+            })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build log cleanup cron: {e}")))?;
+
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add log cleanup cron: {e}")))?;
+        info!("registered log cleanup cron ({})", crate::log_cleanup::TICK_CRON);
         Ok(())
     }
 

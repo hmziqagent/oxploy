@@ -356,6 +356,18 @@ pub(crate) async fn materialize_magic_variables(
         );
     }
     let server_ip = magic_server_ip(db, current.server_id.as_deref()).await?;
+    let domains = domain::Entity::find()
+        .filter(domain::Column::ComposeId.eq(current.compose_id.clone()))
+        .all(tx)
+        .await?;
+    let followed = oxploy_templates::magic_domains::follow(&scan, &domain_rows(&domains));
+    let mut moved = std::collections::BTreeMap::new();
+    for (key, value) in followed {
+        if existing.get(&key) != Some(&value) {
+            moved.insert(key.clone(), value.clone());
+            existing.insert(key, value);
+        }
+    }
     let resolution = oxploy_templates::magic::resolve(
         &scan,
         &oxploy_templates::magic::MagicContext {
@@ -367,31 +379,27 @@ pub(crate) async fn materialize_magic_variables(
 
     let mut env_text = current.env.clone().unwrap_or_default();
     let mut env_changed = false;
-    for row in resolution.env.iter().filter(|row| row.generated) {
+    let generated =
+        resolution.env.iter().filter(|row| row.generated).map(|row| (&row.key, &row.value));
+    for (key, value) in generated.chain(&moved) {
         // Every generated value is sealed (P15.S03), a credential or not: the
         // reads of the blob all open `enc:` lines, and with no data key
         // configured `encrypt_stored` stores the value as it is.
-        let value =
-            crate::secrets::encrypt_stored(&oxploy_domain::env::sealable_env_value(&row.value))
-                .map_err(|e| {
-                    JobError::Other(format!(
-                        "a magic variable of the compose cannot be stored: {e}"
-                    ))
-                })?;
+        let value = crate::secrets::encrypt_stored(&oxploy_domain::env::sealable_env_value(value))
+            .map_err(|e| {
+                JobError::Other(format!("a magic variable of the compose cannot be stored: {e}"))
+            })?;
+        env_text = without_variable(&env_text, key);
         if !env_text.is_empty() && !env_text.ends_with('\n') {
             env_text.push('\n');
         }
-        env_text.push_str(&row.key);
+        env_text.push_str(key);
         env_text.push('=');
         env_text.push_str(&value);
         env_text.push('\n');
         env_changed = true;
     }
 
-    let domains = domain::Entity::find()
-        .filter(domain::Column::ComposeId.eq(current.compose_id.clone()))
-        .all(tx)
-        .await?;
     // A row without a key is numbered by its place at deploy time, so the
     // next key clears both the highest key and the number of rows.
     let mut next_key = domains
@@ -434,4 +442,34 @@ pub(crate) async fn materialize_magic_variables(
         current = oxploy_infra::db::services::core::update_compose(tx, active).await?;
     }
     Ok(current)
+}
+
+fn domain_rows(
+    domains: &[oxploy_infra::db::entities::domain::Model],
+) -> Vec<oxploy_templates::magic_domains::DomainRow<'_>> {
+    domains
+        .iter()
+        .filter(|row| row.enabled)
+        .filter_map(|row| {
+            Some(oxploy_templates::magic_domains::DomainRow {
+                service_name: row.service_name.as_deref()?,
+                host: &row.host,
+                https: row.https,
+                port: row.port.and_then(|port| u16::try_from(port).ok()),
+                path: row.path.as_deref(),
+                is_primary: row.is_primary,
+                key: row.unique_config_key.unwrap_or(i32::MAX),
+            })
+        })
+        .collect()
+}
+
+fn without_variable(env: &str, key: &str) -> String {
+    env.split_inclusive('\n')
+        .filter(|line| {
+            let line = line.trim_start();
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            line.split_once('=').is_none_or(|(name, _)| name.trim() != key)
+        })
+        .collect()
 }

@@ -4,6 +4,7 @@
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::log_window::{LogRange, labelled_container, read_window};
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::{
@@ -636,6 +637,14 @@ pub struct NginxQuickstartResponse {
 pub struct ApplicationLogsResponse {
     pub logs: String,
     pub container_id: Option<String>,
+    /// Whether the range holds older lines than the ones returned.
+    pub truncated: bool,
+    /// The time of the oldest line read, as RFC 3339.
+    #[serde(rename = "first_timestamp")]
+    pub first_timestamp: Option<String>,
+    /// The time of the newest line read, as RFC 3339.
+    #[serde(rename = "last_timestamp")]
+    pub last_timestamp: Option<String>,
 }
 
 /// Scoping query for the applications list (J-17, run 6).
@@ -3815,15 +3824,7 @@ async fn teardown_on(
             }
         }
         oxploy_domain::RuntimeTarget::Standalone => {
-            let ids =
-                list_standalone_app_containers(ctx.docker(), app_name).await.map_err(|e| {
-                    ApiError::Internal(format!("failed to list standalone containers: {e}"))
-                })?;
-            for cid in ids {
-                if let Err(e) = ctx.docker().remove_container(&cid, true).await {
-                    tracing::warn!(container = %cid, error = %e, "failed to remove standalone container");
-                }
-            }
+            crate::app_teardown::remove_standalone(ctx.docker(), app_name).await?;
         }
     }
     Ok(())
@@ -6584,7 +6585,10 @@ pub async fn search(
 pub struct ReadLogsParams {
     #[serde(default = "default_tail")]
     pub tail: u64,
+    /// Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`.
     pub since: Option<String>,
+    /// Only lines at or before this time, in the same forms as `since`.
+    pub until: Option<String>,
     pub search: Option<String>,
 }
 
@@ -6594,7 +6598,8 @@ fn default_tail() -> u64 {
 
 /// Read container logs for an application.
 ///
-/// Supports `tail` (number of lines), `since` (UNIX timestamp), and `search` (substring filter).
+/// Supports `tail` (number of lines, the newest of the range), `since` and `until`, and
+/// `search` (substring filter).
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -6617,64 +6622,58 @@ pub async fn read_logs(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    let range = LogRange::parse(params.tail, params.since.as_deref(), params.until.as_deref())?;
+
     let ctx = state
         .resolve_server(app.server_id.as_deref())
         .await
         .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
 
-    let containers = match ctx.docker().list_containers().await {
-        Ok(containers) => containers,
+    let found = labelled_container(ctx.docker(), |labels| {
+        labels.get("com.oxploy.app-name").is_some_and(|name| name == &app.app_name)
+    })
+    .await;
+    let container_id = match found {
+        Ok(Some(container_id)) => container_id,
+        Ok(None) => {
+            ctx.close().await;
+            return Ok(Json(ApplicationLogsResponse {
+                logs: String::new(),
+                container_id: None,
+                truncated: false,
+                first_timestamp: None,
+                last_timestamp: None,
+            }));
+        }
         Err(e) => {
             ctx.close().await;
             return Err(ApiError::Internal(format!("failed to list containers: {e}")));
         }
     };
 
-    let matching: Vec<_> = containers
-        .into_iter()
-        .filter(|c| c.names.as_ref().unwrap_or(&vec![]).iter().any(|n| n.contains(&app.app_name)))
-        .collect();
-
-    if matching.is_empty() {
-        ctx.close().await;
-        return Ok(Json(ApplicationLogsResponse { logs: String::new(), container_id: None }));
-    }
-
-    let container_id = matching[0].id.clone().unwrap_or_default();
-
-    // Parse `since` as UNIX timestamp (accepts integer seconds or RFC3339)
-    let since = params.since.as_deref().and_then(|s| {
-        s.parse::<i64>()
-            .ok()
-            .or_else(|| chrono::DateTime::parse_from_rfc3339(s).map(|dt| dt.timestamp()).ok())
-    });
-
-    let mut logs: Vec<String> = {
-        use futures::StreamExt;
-        ctx.docker()
-            .container_logs_once(&container_id, params.tail, since)
-            .filter_map(|item| async move {
-                match item {
-                    Ok(log_output) => Some(log_output.to_string()),
-                    Err(_) => None,
-                }
-            })
-            .take(1000)
-            .collect()
-            .await
-    };
+    let stream = ctx.docker().container_logs_window(
+        &container_id,
+        range.docker_tail(),
+        range.since_secs(),
+        range.until_secs(),
+    );
+    let (mut window, _) = read_window(stream, range).await;
     ctx.close().await;
 
-    // Apply search filter if provided
     if let Some(ref search) = params.search
         && !search.is_empty()
     {
         let search_lower = search.to_lowercase();
-        logs.retain(|line| line.to_lowercase().contains(&search_lower));
+        window.lines.retain(|line| line.to_lowercase().contains(&search_lower));
     }
 
-    let log_text = logs.join("");
-    Ok(Json(ApplicationLogsResponse { logs: log_text, container_id: Some(container_id) }))
+    Ok(Json(ApplicationLogsResponse {
+        logs: window.lines.join(""),
+        container_id: Some(container_id),
+        truncated: window.truncated,
+        first_timestamp: window.first_timestamp,
+        last_timestamp: window.last_timestamp,
+    }))
 }
 
 /// Request body for adding a server an application deploys to.

@@ -3,6 +3,7 @@
 #![allow(missing_docs, clippy::double_ended_iterator_last)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::log_window::{LogRange, LogWindow, labelled_container, read_window};
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::{
@@ -105,6 +106,14 @@ pub struct ComposeLogsResponse {
     pub container_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    /// Whether the range holds older lines than the ones returned.
+    pub truncated: bool,
+    /// The time of the oldest line read, as RFC 3339.
+    #[serde(rename = "first_timestamp")]
+    pub first_timestamp: Option<String>,
+    /// The time of the newest line read, as RFC 3339.
+    #[serde(rename = "last_timestamp")]
+    pub last_timestamp: Option<String>,
 }
 
 /// The source type of a compose file.
@@ -1779,6 +1788,36 @@ pub(crate) async fn deployable_compose(
     source
 }
 
+fn domain_rows(
+    domains: &[oxploy_infra::db::entities::domain::Model],
+) -> Vec<oxploy_templates::magic_domains::DomainRow<'_>> {
+    domains
+        .iter()
+        .filter(|row| row.enabled)
+        .filter_map(|row| {
+            Some(oxploy_templates::magic_domains::DomainRow {
+                service_name: row.service_name.as_deref()?,
+                host: &row.host,
+                https: row.https,
+                port: row.port.and_then(|port| u16::try_from(port).ok()),
+                path: row.path.as_deref(),
+                is_primary: row.is_primary,
+                key: row.unique_config_key.unwrap_or(i32::MAX),
+            })
+        })
+        .collect()
+}
+
+fn without_variable(env: &str, key: &str) -> String {
+    env.split_inclusive('\n')
+        .filter(|line| {
+            let line = line.trim_start();
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            line.split_once('=').is_none_or(|(name, _)| name.trim() != key)
+        })
+        .collect()
+}
+
 /// Give a compose its magic variables before its deploy is queued (TPL-005,
 /// TPL-007).
 ///
@@ -1847,6 +1886,18 @@ pub(crate) async fn materialize_magic_variables(
         existing.insert(key, plain_env_value(state, &value)?);
     }
     let server_ip = magic_server_ip(state, current.server_id.as_deref()).await?;
+    let domains = domain::Entity::find()
+        .filter(domain::Column::ComposeId.eq(current.compose_id.clone()))
+        .all(tx)
+        .await?;
+    let followed = oxploy_templates::magic_domains::follow(&scan, &domain_rows(&domains));
+    let mut moved = std::collections::BTreeMap::new();
+    for (key, value) in followed {
+        if existing.get(&key) != Some(&value) {
+            moved.insert(key.clone(), value.clone());
+            existing.insert(key, value);
+        }
+    }
     let resolution = oxploy_templates::magic::resolve(
         &scan,
         &oxploy_templates::magic::MagicContext {
@@ -1858,28 +1909,27 @@ pub(crate) async fn materialize_magic_variables(
 
     let mut env_text = current.env.clone().unwrap_or_default();
     let mut env_changed = false;
-    for row in resolution.env.iter().filter(|row| row.generated) {
+    let generated =
+        resolution.env.iter().filter(|row| row.generated).map(|row| (&row.key, &row.value));
+    for (key, value) in generated.chain(&moved) {
         // Every generated value is sealed (P15.S03), a credential or not: the
         // reads of the blob all open `enc:` lines, and a value with no data
         // key configured is stored as it is.
         let value = crate::crypto::encrypt_value(
             state.encryption_key.as_deref(),
-            &oxploy_domain::env::sealable_env_value(&row.value),
+            &oxploy_domain::env::sealable_env_value(value),
         )?;
+        env_text = without_variable(&env_text, key);
         if !env_text.is_empty() && !env_text.ends_with('\n') {
             env_text.push('\n');
         }
-        env_text.push_str(&row.key);
+        env_text.push_str(key);
         env_text.push('=');
         env_text.push_str(&value);
         env_text.push('\n');
         env_changed = true;
     }
 
-    let domains = domain::Entity::find()
-        .filter(domain::Column::ComposeId.eq(current.compose_id.clone()))
-        .all(tx)
-        .await?;
     // A row without a key is numbered by its place at deploy time, so the
     // next key clears both the highest key and the number of rows.
     let mut next_key = domains
@@ -3746,27 +3796,6 @@ pub async fn search(
     Ok(Json(PaginatedResponse::new(items, &pagination, total)))
 }
 
-/// Up to 500 log chunks of `container_id` from the daemon `ctx` reaches, as
-/// one string.
-async fn recent_container_logs(
-    ctx: &oxploy_infra::server::ServerContext,
-    container_id: &str,
-) -> String {
-    use futures::StreamExt;
-    ctx.docker()
-        .container_logs_once(container_id, 100, None)
-        .filter_map(|item| async move {
-            match item {
-                Ok(log_output) => Some(log_output.to_string()),
-                Err(_) => None,
-            }
-        })
-        .take(500)
-        .collect::<Vec<String>>()
-        .await
-        .join("")
-}
-
 /// Where the logs of the service `service` of the compose `id` come from
 /// (CMP-015), with the context of the server they are on, which the caller
 /// closes: a compose project's first container of that service, or a Swarm
@@ -3823,12 +3852,18 @@ pub struct ComposeLogsQuery {
     /// Service name as Docker knows it (the key in the deployed compose
     /// file): only that service's logs are read (CMP-015).
     pub service: Option<String>,
+    /// How many lines at most, the newest of the range; 100 when not given.
+    pub tail: Option<u64>,
+    /// Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`.
+    pub since: Option<String>,
+    /// Only lines at or before this time, in the same forms as `since`.
+    pub until: Option<String>,
 }
 
 /// Read logs for a compose service.
 ///
 /// `service` narrows the read to one service of the stack (CMP-015); without
-/// it, the first container of the stack is read, as before.
+/// it, one container of the stack is read, a running one first.
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -3848,66 +3883,74 @@ pub async fn read_logs(
     use crate::ws::LogSource;
     auth.require_permission(Action::Read, ResourceType::Compose)?;
     auth.require_capability(CapabilityResource::Compose, Capability::Logs)?;
-    if let Some(service) = query.service.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let range =
+        LogRange::parse(query.tail.unwrap_or(100), query.since.as_deref(), query.until.as_deref())?;
+    let service = query.service.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    let (ctx, source) = if let Some(service) = service {
         let (ctx, source) = service_log_source(&state, &id, service).await?;
-        let (logs, container_id) = match &source {
-            LogSource::Container(container_id) => {
-                let logs = recent_container_logs(&ctx, container_id).await;
-                (logs, Some(container_id.clone()))
+        (ctx, Some(source))
+    } else {
+        let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+        let ctx = state
+            .resolve_server(compose.server_id.as_deref())
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+        let found = labelled_container(ctx.docker(), |labels| {
+            let project = ["com.docker.compose.project", "com.docker.stack.namespace"]
+                .iter()
+                .any(|key| labels.get(*key).is_some_and(|name| name == &compose.app_name));
+            project && labels.get(COMPOSE_ONEOFF_LABEL).is_none_or(|oneoff| oneoff != "True")
+        })
+        .await;
+        match found {
+            Ok(found) => (ctx, found.map(LogSource::Container)),
+            Err(e) => {
+                ctx.close().await;
+                return Err(ApiError::Internal(format!("failed to list containers: {e}")));
             }
-            LogSource::Service(service_id) => {
-                let logs = ctx.docker().service_log_tail(service_id, 100).await;
-                match logs {
-                    Ok(logs) => (logs, None),
-                    Err(e) => {
-                        ctx.close().await;
-                        return Err(e.into());
-                    }
-                }
-            }
-        };
-        ctx.close().await;
-        return Ok(Json(ComposeLogsResponse {
-            logs,
-            container_id,
-            service: Some(service.to_owned()),
-        }));
-    }
-
-    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
-
-    let ctx = state
-        .resolve_server(compose.server_id.as_deref())
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
-
-    let containers = match ctx.docker().list_containers().await {
-        Ok(containers) => containers,
-        Err(e) => {
-            ctx.close().await;
-            return Err(ApiError::Internal(format!("failed to list containers: {e}")));
         }
     };
 
-    let Some(container_id) = containers
-        .into_iter()
-        .find(|c| c.names.as_ref().unwrap_or(&vec![]).iter().any(|n| n.contains(&compose.app_name)))
-        .and_then(|c| c.id)
-    else {
-        ctx.close().await;
-        return Ok(Json(ComposeLogsResponse {
-            logs: String::new(),
-            container_id: None,
-            service: None,
-        }));
+    let (window, container_id) = match source {
+        Some(LogSource::Container(container_id)) => {
+            let stream = ctx.docker().container_logs_window(
+                &container_id,
+                range.docker_tail(),
+                range.since_secs(),
+                range.until_secs(),
+            );
+            (read_window(stream, range).await.0, Some(container_id))
+        }
+        Some(LogSource::Service(service_id)) => {
+            let stream = ctx.docker().service_logs_window(
+                &service_id,
+                range.docker_tail(),
+                range.since_secs(),
+            );
+            let (window, failure) = read_window(stream, range).await;
+            if let Some(failure) = failure
+                && window.lines.is_empty()
+            {
+                ctx.close().await;
+                return Err(oxploy_infra::error::InfraError::Docker(failure).into());
+            }
+            (window, None)
+        }
+        None => (LogWindow::default(), None),
     };
-
-    let logs = recent_container_logs(&ctx, &container_id).await;
     ctx.close().await;
 
-    Ok(Json(ComposeLogsResponse { logs, container_id: Some(container_id), service: None }))
+    Ok(Json(ComposeLogsResponse {
+        logs: window.lines.join(""),
+        container_id,
+        service: service.map(str::to_owned),
+        truncated: window.truncated,
+        first_timestamp: window.first_timestamp,
+        last_timestamp: window.last_timestamp,
+    }))
 }
 
 /// Request body for moving a compose service to a different environment.
