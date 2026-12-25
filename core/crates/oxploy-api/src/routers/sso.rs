@@ -721,8 +721,6 @@ pub async fn saml_acs(
                 "missing RelayState (unsolicited IdP-initiated SAML is disabled)".into(),
             )
         })?;
-    Flow::SamlPost.verify(&headers, relay_state)?;
-
     let pending_row = saml_pending_request::Entity::find()
         .filter(saml_pending_request::Column::ProviderId.eq(&provider.provider_id))
         .filter(saml_pending_request::Column::RelayState.eq(relay_state))
@@ -740,6 +738,7 @@ pub async fn saml_acs(
     if pending_row.expires_at <= now_naive {
         return Err(ApiError::BadRequest("SAML login request has expired".into()));
     }
+    Flow::SamlPost.verify(&headers, relay_state)?;
 
     let pending_snapshot = SerializedPendingAuthnRequest {
         request_id: pending_row.request_id.clone(),

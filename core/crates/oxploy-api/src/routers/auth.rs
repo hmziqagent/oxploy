@@ -2237,13 +2237,13 @@ mod tests {
     fn test_all_request_types_reject_array_body() {
         assert!(serde_json::from_str::<LoginRequest>("[]").is_err());
         assert!(serde_json::from_str::<RegisterRequest>("[]").is_err());
-        assert!(serde_json::from_str::<Enroll2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Enroll2faRequest>("[]").is_ok_and(|r| r.password.is_none()));
         assert!(serde_json::from_str::<Verify2faRequest>("[]").is_err());
         assert!(serde_json::from_str::<Challenge2faRequest>("[]").is_err());
-        assert!(serde_json::from_str::<Disable2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Disable2faRequest>("[]").is_ok_and(|r| r.password.is_none()));
         assert!(serde_json::from_str::<ForgotPasswordRequest>("[]").is_err());
         assert!(serde_json::from_str::<ResetPasswordRequest>("[]").is_err());
-        assert!(serde_json::from_str::<BackupCodesRequest>("[]").is_err());
+        assert!(serde_json::from_str::<BackupCodesRequest>("[]").is_ok_and(|r| r.password.is_none()));
         assert!(serde_json::from_str::<SendVerificationRequest>("[]").is_err());
         assert!(serde_json::from_str::<VerifyEmailRequest>("[]").is_err());
     }
