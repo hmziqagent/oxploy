@@ -4,10 +4,7 @@ use oxploy_infra::error::InfraError;
 use crate::error::ApiError;
 use crate::routers::application::list_standalone_app_containers;
 
-pub(crate) async fn remove_standalone(
-    docker: &DockerClient,
-    app_name: &str,
-) -> Result<(), ApiError> {
+pub async fn remove_standalone(docker: &DockerClient, app_name: &str) -> Result<(), ApiError> {
     let ids = list_standalone_app_containers(docker, app_name)
         .await
         .map_err(|e| ApiError::Upstream(format!("failed to list standalone containers: {e}")))?;

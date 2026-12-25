@@ -5,7 +5,7 @@ use crate::log_window::{LogRange, read_window};
 
 const LINES_READ: u64 = 500;
 
-pub(crate) async fn last_send_error(ctx: &ServerContext) -> Option<String> {
+pub async fn last_send_error(ctx: &ServerContext) -> Option<String> {
     let range = LogRange::parse(LINES_READ, None, None).ok()?;
     let stream =
         ctx.docker().container_logs_window(CONTAINER_NAME, range.docker_tail(), None, None);

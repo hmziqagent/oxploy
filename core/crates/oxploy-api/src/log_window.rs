@@ -15,18 +15,14 @@ const MAX_BYTES: usize = 4 * 1024 * 1024;
 const READ_WITHIN: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LogRange {
+pub struct LogRange {
     tail: u64,
     since: Option<DateTime<Utc>>,
     until: Option<DateTime<Utc>>,
 }
 
 impl LogRange {
-    pub(crate) fn parse(
-        tail: u64,
-        since: Option<&str>,
-        until: Option<&str>,
-    ) -> Result<Self, ApiError> {
+    pub fn parse(tail: u64, since: Option<&str>, until: Option<&str>) -> Result<Self, ApiError> {
         let now = Utc::now();
         let since = instant("since", since, now)?;
         let until = instant("until", until, now)?;
@@ -41,15 +37,15 @@ impl LogRange {
         Ok(Self { tail: tail.min(MAX_TAIL), since, until })
     }
 
-    pub(crate) fn since_secs(&self) -> Option<i64> {
+    pub fn since_secs(&self) -> Option<i64> {
         self.since.map(|at| at.timestamp())
     }
 
-    pub(crate) fn until_secs(&self) -> Option<i64> {
+    pub fn until_secs(&self) -> Option<i64> {
         self.until.map(|at| at.timestamp().saturating_add(1))
     }
 
-    pub(crate) fn docker_tail(&self) -> Option<u64> {
+    pub fn docker_tail(&self) -> Option<u64> {
         self.until.is_none().then(|| self.tail.saturating_add(1))
     }
 }
@@ -99,7 +95,7 @@ fn duration(raw: &str) -> Option<TimeDelta> {
     (number.is_empty() && !raw.is_empty()).then(|| TimeDelta::try_seconds(seconds)).flatten()
 }
 
-pub(crate) async fn labelled_container(
+pub async fn labelled_container(
     docker: &oxploy_infra::docker::DockerClient,
     matches: impl Fn(&HashMap<String, String>) -> bool,
 ) -> Result<Option<String>, oxploy_infra::error::InfraError> {
@@ -116,16 +112,16 @@ pub(crate) async fn labelled_container(
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct LogWindow {
-    pub(crate) lines: Vec<String>,
-    pub(crate) truncated: bool,
-    pub(crate) first_timestamp: Option<String>,
-    pub(crate) last_timestamp: Option<String>,
+pub struct LogWindow {
+    pub lines: Vec<String>,
+    pub truncated: bool,
+    pub first_timestamp: Option<String>,
+    pub last_timestamp: Option<String>,
 }
 
 type Kept = Reverse<(Option<DateTime<Utc>>, usize, String)>;
 
-pub(crate) async fn read_window<S>(
+pub async fn read_window<S>(
     stream: S,
     range: LogRange,
 ) -> (LogWindow, Option<bollard::errors::Error>)
@@ -174,7 +170,7 @@ where
         truncated = true;
     }
     let mut sorted: Vec<_> = kept.into_iter().map(|Reverse(entry)| entry).collect();
-    sorted.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    sorted.sort_by_key(|entry| (entry.0, entry.1));
     let stamp =
         |at: Option<DateTime<Utc>>| at.map(|at| at.to_rfc3339_opts(SecondsFormat::Nanos, true));
     let window = LogWindow {

@@ -15,7 +15,7 @@ fn version_and_help_are_answered_without_starting() {
             String::from_utf8(out.stdout).unwrap(),
             format!("oxploy-agent {}\n", env!("CARGO_PKG_VERSION"))
         );
-        assert!(out.stderr.is_empty());
+        assert_eq!(out.stderr, Vec::<u8>::new());
     }
     for argument in ["--help", "-h"] {
         let out = agent(argument);
