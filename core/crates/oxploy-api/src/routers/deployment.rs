@@ -393,8 +393,7 @@ pub async fn list_centralized(
         let all = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
         let mine = visible_only(&auth, &state.db, all).await?;
         let total = mine.len();
-        let offset =
-            (params.page.saturating_sub(1) as usize).saturating_mul(params.limit() as usize);
+        let offset = params.page.saturating_sub(1).saturating_mul(params.limit() as usize);
         (mine.into_iter().skip(offset).take(params.limit() as usize).collect(), total)
     };
     let items: Vec<DeploymentResponse> =

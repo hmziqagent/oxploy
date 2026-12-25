@@ -299,8 +299,7 @@ fn patch_probes(b: &Estate) -> Vec<Probe> {
         format!("/compose/{}", b.compose),
         format!("/patches/{}", b.patch),
     ] {
-        let base =
-            if root.starts_with("/patches") { root.clone() } else { format!("{root}/patches") };
+        let base = if root.starts_with("/patches") { root } else { format!("{root}/patches") };
         probes.extend([
             post(format!("{base}/ensure-repo"), json!({})),
             get(format!("{base}/repo-directories")),

@@ -234,8 +234,7 @@ pub async fn list<S: EngineStore>(
             .filter(|row| visible.service(&row.id))
             .collect();
         let total = all.len();
-        let offset =
-            (params.page.saturating_sub(1) as usize).saturating_mul(params.limit() as usize);
+        let offset = params.page.saturating_sub(1).saturating_mul(params.limit() as usize);
         let items = all
             .into_iter()
             .skip(offset)

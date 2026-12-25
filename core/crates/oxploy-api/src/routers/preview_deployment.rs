@@ -443,7 +443,6 @@ async fn github_preview_build_with_filter(
 /// The deployment row names the preview it deploys (`isPreviewDeployment`,
 /// `previewDeploymentId`), so `GET /deployments/type/preview` lists it and the
 /// status poller does not take the application to be deploying (PRV-012).
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn queue_preview_deploy(
     db: &sea_orm::DatabaseTransaction,
     data_dir: &str,

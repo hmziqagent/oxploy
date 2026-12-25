@@ -410,7 +410,7 @@ async fn open_editor<S: EngineStore>(
 ) -> Result<(Engine, DatabaseRecord, SqlClient), ApiError> {
     let engine = S::ENGINE;
     auth.require_permission(action, resource_type(engine))?;
-    let item = load_for::<S>(&auth, &state.db, id, action).await?;
+    let item = load_for::<S>(auth, &state.db, id, action).await?;
     let client = SqlClient::open(state, engine, &item).await?;
     Ok((engine, item, client))
 }

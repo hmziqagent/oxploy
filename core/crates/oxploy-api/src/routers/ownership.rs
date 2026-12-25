@@ -17,7 +17,7 @@ fn not_found(label: &str) -> ApiError {
     ApiError::NotFound(format!("{label} not found"))
 }
 
-pub(crate) async fn project(
+pub async fn project(
     auth: &AuthUser,
     db: &DatabaseConnection,
     project_id: &str,
@@ -34,7 +34,7 @@ pub(crate) async fn project(
     Ok(row)
 }
 
-pub(crate) async fn environment(
+pub async fn environment(
     auth: &AuthUser,
     db: &DatabaseConnection,
     environment_id: &str,
@@ -50,7 +50,7 @@ pub(crate) async fn environment(
     Ok(row)
 }
 
-pub(crate) async fn service(
+pub async fn service(
     auth: &AuthUser,
     db: &DatabaseConnection,
     environment_id: &str,
@@ -61,7 +61,7 @@ pub(crate) async fn service(
     auth.require_env_and_service_access(db, environment_id, service_id, action, label).await
 }
 
-pub(crate) async fn application(
+pub async fn application(
     auth: &AuthUser,
     db: &DatabaseConnection,
     id: &str,
@@ -76,7 +76,7 @@ pub(crate) async fn application(
     Ok(row)
 }
 
-pub(crate) async fn compose(
+pub async fn compose(
     auth: &AuthUser,
     db: &DatabaseConnection,
     id: &str,
@@ -91,7 +91,7 @@ pub(crate) async fn compose(
     Ok(row)
 }
 
-pub(crate) async fn database(
+pub async fn database(
     auth: &AuthUser,
     db: &DatabaseConnection,
     engine: Engine,
@@ -104,7 +104,7 @@ pub(crate) async fn database(
     Ok(row)
 }
 
-pub(crate) async fn any_service(
+pub async fn any_service(
     auth: &AuthUser,
     db: &DatabaseConnection,
     id: &str,
@@ -124,7 +124,7 @@ pub(crate) async fn any_service(
     Err(not_found(&format!("service {id}")))
 }
 
-pub(crate) async fn service_database(
+pub async fn service_database(
     auth: &AuthUser,
     db: &DatabaseConnection,
     service_database_id: &str,
@@ -141,7 +141,7 @@ pub(crate) async fn service_database(
     })
 }
 
-pub(crate) async fn server(
+pub async fn server(
     auth: &AuthUser,
     db: &DatabaseConnection,
     server_id: &str,
@@ -158,7 +158,7 @@ pub(crate) async fn server(
     Ok(row)
 }
 
-pub(crate) async fn destination(
+pub async fn destination(
     auth: &AuthUser,
     db: &DatabaseConnection,
     destination_id: &str,
@@ -172,13 +172,13 @@ pub(crate) async fn destination(
     Ok(row)
 }
 
-pub(crate) struct Visible {
+pub struct Visible {
     services: Option<HashSet<String>>,
     servers: Option<HashSet<String>>,
 }
 
 impl Visible {
-    pub(crate) async fn load(auth: &AuthUser, db: &DatabaseConnection) -> Result<Self, ApiError> {
+    pub async fn load(auth: &AuthUser, db: &DatabaseConnection) -> Result<Self, ApiError> {
         let restricted =
             auth.organization_id().is_some() || auth.auth_context().resource_access.is_some();
         if !restricted {
@@ -212,34 +212,34 @@ impl Visible {
         Ok(Self { services: Some(services), servers: Some(servers) })
     }
 
-    pub(crate) fn service(&self, id: &str) -> bool {
+    pub fn service(&self, id: &str) -> bool {
         self.services.as_ref().is_none_or(|ids| ids.contains(id))
     }
 
-    pub(crate) fn server(&self, id: &str) -> bool {
+    pub fn server(&self, id: &str) -> bool {
         self.servers.as_ref().is_none_or(|ids| ids.contains(id))
     }
 
-    pub(crate) fn unrestricted(&self) -> bool {
+    pub fn unrestricted(&self) -> bool {
         self.services.is_none()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Owner {
+pub enum Owner {
     Service(String),
     ServiceDatabase(String),
     Server(String),
     Platform,
 }
 
-pub(crate) fn instance_wide(auth: &AuthUser) -> bool {
+pub fn instance_wide(auth: &AuthUser) -> bool {
     auth.is_platform_admin()
         || (auth.organization_id().is_none() && auth.auth_context().resource_access.is_none())
 }
 
 impl Owner {
-    pub(crate) async fn require(
+    pub async fn require(
         &self,
         auth: &AuthUser,
         db: &DatabaseConnection,
@@ -259,7 +259,7 @@ impl Owner {
         })
     }
 
-    pub(crate) fn visible(&self, auth: &AuthUser, visible: &Visible) -> bool {
+    pub fn visible(&self, auth: &AuthUser, visible: &Visible) -> bool {
         match self {
             Self::Service(id) | Self::ServiceDatabase(id) => visible.service(id),
             Self::Server(id) => visible.server(id),
@@ -272,7 +272,7 @@ fn first_service(ids: &[&Option<String>]) -> Option<Owner> {
     ids.iter().find_map(|id| id.as_deref()).map(|id| Owner::Service(id.to_owned()))
 }
 
-pub(crate) fn backup_owner(row: &backup::Model) -> Owner {
+pub fn backup_owner(row: &backup::Model) -> Owner {
     if let Some(id) = &row.service_database_id {
         return Owner::ServiceDatabase(id.clone());
     }
@@ -288,7 +288,7 @@ pub(crate) fn backup_owner(row: &backup::Model) -> Owner {
     .unwrap_or(Owner::Platform)
 }
 
-pub(crate) fn volume_backup_owner(row: &volume_backup::Model) -> Owner {
+pub fn volume_backup_owner(row: &volume_backup::Model) -> Owner {
     first_service(&[
         &row.application_id,
         &row.compose_id,
@@ -302,7 +302,7 @@ pub(crate) fn volume_backup_owner(row: &volume_backup::Model) -> Owner {
     .unwrap_or(Owner::Platform)
 }
 
-pub(crate) fn schedule_owner(row: &schedule::Model) -> Owner {
+pub fn schedule_owner(row: &schedule::Model) -> Owner {
     if row.schedule_type == ScheduleType::LocalServer {
         return Owner::Platform;
     }
@@ -311,7 +311,7 @@ pub(crate) fn schedule_owner(row: &schedule::Model) -> Owner {
         .unwrap_or(Owner::Platform)
 }
 
-pub(crate) fn mount_owner(row: &mount::Model) -> Owner {
+pub fn mount_owner(row: &mount::Model) -> Owner {
     first_service(&[
         &row.application_id,
         &row.compose_id,
@@ -326,7 +326,7 @@ pub(crate) fn mount_owner(row: &mount::Model) -> Owner {
     .unwrap_or(Owner::Platform)
 }
 
-pub(crate) struct DeploymentOwners {
+pub struct DeploymentOwners {
     backups: HashMap<String, Owner>,
     volume_backups: HashMap<String, Owner>,
     schedules: HashMap<String, Owner>,
@@ -334,7 +334,7 @@ pub(crate) struct DeploymentOwners {
 }
 
 impl DeploymentOwners {
-    pub(crate) async fn load(
+    pub async fn load(
         db: &DatabaseConnection,
         rows: &[deployment::Model],
     ) -> Result<Self, ApiError> {
@@ -374,7 +374,7 @@ impl DeploymentOwners {
         })
     }
 
-    pub(crate) fn owner(&self, row: &deployment::Model) -> Owner {
+    pub fn owner(&self, row: &deployment::Model) -> Owner {
         let row =
             row.parent_deployment_id.as_ref().and_then(|id| self.parents.get(id)).unwrap_or(row);
         if let Some(owner) = first_service(&[&row.application_id, &row.compose_id]) {
@@ -419,7 +419,7 @@ impl DeploymentOwners {
     }
 }
 
-pub(crate) async fn deployment(
+pub async fn deployment(
     auth: &AuthUser,
     db: &DatabaseConnection,
     id: &str,

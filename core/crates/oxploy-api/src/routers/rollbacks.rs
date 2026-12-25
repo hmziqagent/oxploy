@@ -12,7 +12,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::TransactionTrait;
+use sea_orm::{EntityTrait as _, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -200,7 +200,13 @@ pub async fn create_rollback(
 ) -> Result<Json<RollbackResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
-    super::ownership::deployment(&auth, &state.db, &body.deployment_id, Action::Create).await?;
+    let recorded =
+        oxploy_infra::db::entities::deployment::Entity::find_by_id(body.deployment_id.clone())
+            .one(&state.db)
+            .await?;
+    if recorded.is_some() || !super::ownership::instance_wide(&auth) {
+        super::ownership::deployment(&auth, &state.db, &body.deployment_id, Action::Create).await?;
+    }
     let rollback = oxploy_infra::db::services::infra::create_rollback(
         &state.db,
         body.deployment_id,

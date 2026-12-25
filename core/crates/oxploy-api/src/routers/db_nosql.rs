@@ -210,7 +210,7 @@ async fn open_mongo<S: EngineStore>(
     action: Action,
 ) -> Result<(DatabaseRecord, MongoClient), ApiError> {
     auth.require_permission(action, resource_type(S::ENGINE))?;
-    let item = load_for::<S>(&auth, &state.db, id, action).await?;
+    let item = load_for::<S>(auth, &state.db, id, action).await?;
     let client = MongoClient::open(state, S::ENGINE, &item).await?;
     Ok((item, client))
 }
@@ -589,7 +589,7 @@ async fn open_redis<S: EngineStore>(
     action: Action,
 ) -> Result<(DatabaseRecord, RedisClient), ApiError> {
     auth.require_permission(action, resource_type(S::ENGINE))?;
-    let item = load_for::<S>(&auth, &state.db, id, action).await?;
+    let item = load_for::<S>(auth, &state.db, id, action).await?;
     let client = RedisClient::open(state, S::ENGINE, &item).await?;
     Ok((item, client))
 }
