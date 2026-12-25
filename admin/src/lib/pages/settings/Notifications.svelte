@@ -37,6 +37,8 @@
 
 	let editOpen = $state(false);
 	let editProjects = $state<string[]>([]);
+	let limitedToNothing = $state(false);
+	let sendAllProjects = $state(false);
 	let editingNotif: Notification | null = $state(null);
 	let eventsError = $state<string | null>(null);
 	let isSavingEvents = $state(false);
@@ -328,6 +330,8 @@
 		// for the ones changed here.
 		editFlags = flagsOf((key) => notif[key]);
 		editProjects = notif.project_ids ?? [];
+		limitedToNothing = notif.project_ids?.length === 0;
+		sendAllProjects = false;
 		eventsError = null;
 		editOpen = true;
 	}
@@ -337,7 +341,8 @@
 		isSavingEvents = true;
 		eventsError = null;
 		try {
-			await notificationsApi.updateEvents(editingNotif.id, { ...editFlags, project_ids: editProjects });
+			const keepNothing = limitedToNothing && !sendAllProjects && editProjects.length === 0;
+			await notificationsApi.updateEvents(editingNotif.id, { ...editFlags, project_ids: keepNothing ? undefined : editProjects });
 			editOpen = false;
 			editingNotif = null;
 			await notifications.refetch();
@@ -637,6 +642,9 @@
 								</div>
 								<div class="flex flex-col">
 									<span class="text-sm font-medium">{notif.name}</span>
+									{#if notif.project_ids?.length === 0}
+										<span class="text-xs text-destructive">Limited to deleted projects: no project events</span>
+									{/if}
 									<span class="text-xs text-muted-foreground">
 										{eventLabels.filter(([key]) => notif[key]).length} of {eventLabels.length} events on
 									</span>
@@ -710,7 +718,15 @@
 		</DialogHeader>
 		<div class="flex flex-col gap-4 py-4">
 			{@render eventToggles(editFlags)}
-			<p class="text-sm text-muted-foreground">Send project events of these projects only. None chosen means all projects.</p>
+			{#if limitedToNothing}
+				<p role="alert" class="text-sm text-destructive">The projects this channel was limited to were deleted, so it gets no project events. Choose projects, or send those of all projects.</p>
+				<label class="flex items-center gap-2 text-sm">
+					<input type="checkbox" bind:checked={sendAllProjects} disabled={editProjects.length > 0} />
+					Send the events of all projects
+				</label>
+			{:else}
+				<p class="text-sm text-muted-foreground">Send project events of these projects only. None chosen means all projects.</p>
+			{/if}
 			<ProjectPicker bind:projects={editProjects} />
 		</div>
 		<DialogFooter>

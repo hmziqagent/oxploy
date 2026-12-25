@@ -266,3 +266,47 @@ async fn a_channel_limited_to_a_project_gets_no_events_of_another() {
     }
     assert_eq!(bodies.lock().unwrap().len(), 2, "{bodies:?}");
 }
+
+#[tokio::test]
+async fn a_channel_of_deleted_projects_is_saved_and_stays_limited() {
+    if skip_without_database().await {
+        return;
+    }
+    let c = cast().await;
+    let (url, bodies) = sink().await;
+    let id = channel(&c.state, &c.org1, &url).await;
+    let path = format!("/notifications/{id}");
+    let save = async |body: Value| {
+        let (status, value) =
+            send(&c.state, "PATCH", &path, Some(&c.owner1_token), Some(body)).await;
+        assert!(status.is_success(), "{status} {value}");
+        value
+    };
+    let delete = async |project: &str| {
+        oxploy_infra::db::entities::project::Entity::delete_by_id(project.to_owned())
+            .exec(&c.state.db)
+            .await
+            .unwrap();
+    };
+
+    save(json!({ "project_ids": [c.p1, c.p2] })).await;
+    delete(&c.p2).await;
+    let value = save(json!({ "project_ids": [c.p1, c.p2] })).await;
+    assert_eq!(value["project_ids"], json!([c.p1]));
+
+    delete(&c.p1).await;
+    let value = save(json!({ "project_ids": [c.p1] })).await;
+    assert_eq!(value["project_ids"], json!([]));
+    let value = save(json!({ "name": "renamed" })).await;
+    assert_eq!(value["project_ids"], json!([]), "not saying anything keeps the limit");
+
+    let message =
+        oxploy_notifications::NotificationMessage::new("of-another", "body").project(&c.p3);
+    let event = oxploy_notifications::NotificationEvent::AppDeploy;
+    let report = oxploy_notifications::dispatch_event(&c.state.db, event, &message).await.unwrap();
+    assert_eq!(report.subscribed, 0);
+    assert!(bodies.lock().unwrap().is_empty());
+
+    let value = save(json!({ "project_ids": [] })).await;
+    assert_eq!(value["project_ids"], Value::Null);
+}
