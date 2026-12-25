@@ -915,7 +915,7 @@ mod tests {
         assert!(!is_dangling(&pinned, std::slice::from_ref(&used), &none));
 
         let retained = HashSet::from(["localhost:5000/web:v3@sha256:bb".to_owned()]);
-        let ids = collect_retained_image_ids(&[pinned.clone(), local.clone()], &retained);
+        let ids = collect_retained_image_ids(&[pinned, local.clone()], &retained);
         assert_eq!(ids, HashSet::from(["sha256:2".to_owned()]));
         assert!(!is_dangling(&local, &[], &ids));
     }

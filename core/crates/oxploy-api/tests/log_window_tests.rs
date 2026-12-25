@@ -53,7 +53,7 @@ async fn daemon_answers(
     body.into_response()
 }
 
-fn container(id: &str, name: &str, labels: Value) -> Value {
+fn container(id: &str, name: &str, labels: &Value) -> Value {
     json!({"Id": id, "Names": [format!("/{name}")], "State": "running", "Created": 1, "Labels": labels})
 }
 
@@ -119,9 +119,9 @@ fn serve(setup: &Setup, app_name: &str, lines: Vec<(i64, String)>) {
         container(
             "other",
             &format!("{app_name}-admin"),
-            json!({"com.oxploy.app-name": format!("{app_name}-admin")}),
+            &json!({"com.oxploy.app-name": format!("{app_name}-admin")}),
         ),
-        container("mine", "something-else", json!({"com.oxploy.app-name": app_name})),
+        container("mine", "something-else", &json!({"com.oxploy.app-name": app_name})),
     ];
     let mut logs = setup.daemon.logs.lock().unwrap();
     logs.insert("other".to_owned(), vec![(1, "another application".to_owned())]);
@@ -246,9 +246,9 @@ async fn compose_logs_come_from_the_labelled_container_and_take_a_range() {
         container(
             "other",
             &format!("{app_name}-admin-web-1"),
-            json!({"com.docker.compose.project": format!("{app_name}-admin")}),
+            &json!({"com.docker.compose.project": format!("{app_name}-admin")}),
         ),
-        container("mine", "renamed", json!({"com.docker.compose.project": app_name})),
+        container("mine", "renamed", &json!({"com.docker.compose.project": app_name})),
     ];
     setup.daemon.logs.lock().unwrap().insert("mine".to_owned(), numbered(5));
 

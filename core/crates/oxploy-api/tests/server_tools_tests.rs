@@ -27,9 +27,9 @@ async fn daemon(state: &mut AppState) -> Asked {
                     "die",
                 ];
                 return events
-                    .iter()
-                    .map(|action| format!("{}\n", json!({"Type": "container", "Action": action})))
-                    .collect::<String>();
+                    .map(|action| json!({"Type": "container", "Action": action}).to_string())
+                    .join("\n")
+                    + "\n";
             }
             "{}".to_owned()
         }
