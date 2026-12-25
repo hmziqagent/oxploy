@@ -1556,6 +1556,7 @@ use crate::state::AppState;
         crate::routers::volume_backups::update_volume_backup,
         crate::routers::volume_backups::delete_volume_backup,
         crate::routers::volume_backups::run_volume_backup_manually,
+        crate::routers::volume_backups::list_volume_backup_executions,
         crate::routers::volume_backups::restore_volume_backup_with_logs,
 
         crate::routers::custom_role::list_roles,

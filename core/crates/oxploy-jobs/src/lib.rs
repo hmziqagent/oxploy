@@ -61,6 +61,7 @@ pub mod token_expiry;
 pub mod traffic;
 pub mod transfer;
 mod vault;
+mod volume_swap;
 pub mod wal_archive;
 pub mod worker;
 
@@ -161,6 +162,10 @@ pub enum JobError {
     /// The job was asked to stop, and its handler stopped it.
     #[error("cancelled while running")]
     Cancelled,
+
+    /// The job had nothing left to do, and ends as cancelled.
+    #[error("skipped: {0}")]
+    Skipped(String),
 
     /// Generic error.
     #[error("{0}")]

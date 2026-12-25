@@ -13,9 +13,12 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{JobKind, ServiceType};
-use oxploy_infra::db::entities::volume_backup;
+use oxploy_infra::db::entities::{volume_backup, volume_backup_execution};
 use oxploy_infra::s3::{LocalStore, ObjectStore, S3Service};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
+    TransactionTrait,
+};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -749,6 +752,98 @@ pub async fn delete_volume_backup(
         tracing::warn!(volume_backup_id = %id, error = %e, "failed to notify scheduler of volume backup delete");
     }
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+/// Which page of the runs of a volume backup to answer.
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+pub struct ListVolumeBackupExecutionsQuery {
+    /// Page number (1-based).
+    pub page: Option<usize>,
+    /// Items per page.
+    pub per_page: Option<usize>,
+}
+
+/// One run of a volume backup.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct VolumeBackupExecutionResponse {
+    /// The job that ran the backup.
+    pub job_id: String,
+    pub volume_backup_id: String,
+    /// The deployment whose log the run wrote.
+    pub deployment_id: Option<String>,
+    /// The state of the job.
+    pub status: String,
+    /// How many bytes the run uploaded, once its upload ended.
+    pub size_bytes: Option<i64>,
+    /// How long workers ran the job in total.
+    pub duration_ms: i64,
+    /// The key of the file the run uploaded.
+    pub file_key: Option<String>,
+    /// Why the run failed, or why it was cancelled.
+    pub error: Option<String>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+}
+
+impl From<volume_backup_execution::Model> for VolumeBackupExecutionResponse {
+    fn from(m: volume_backup_execution::Model) -> Self {
+        let stamp = |at: time::OffsetDateTime| {
+            at.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+        };
+        Self {
+            job_id: m.job_id,
+            volume_backup_id: m.volume_backup_id,
+            deployment_id: m.deployment_id,
+            status: m.status.to_string(),
+            size_bytes: m.size_bytes,
+            duration_ms: m.duration_ms,
+            file_key: m.file_key,
+            error: m.error,
+            created_at: stamp(m.created_at),
+            started_at: m.started_at.map(stamp),
+            finished_at: m.finished_at.map(stamp),
+        }
+    }
+}
+
+/// The runs of one volume backup, newest first.
+#[instrument(skip(auth, state))]
+#[utoipa::path(
+    get,
+    path = "/volume-backups/{id}/executions",
+    operation_id = "volume_backups_list_executions",
+    tag = "volume_backups",
+    params(("id" = String, Path), ListVolumeBackupExecutionsQuery),
+    responses((status = OK, body = PaginatedResponse<VolumeBackupExecutionResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn list_volume_backup_executions(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ListVolumeBackupExecutionsQuery>,
+) -> Result<Json<PaginatedResponse<VolumeBackupExecutionResponse>>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::VolumeBackup)?;
+    if oxploy_infra::db::services::infra::find_volume_backup_by_id(&state.db, &id).await?.is_none()
+    {
+        return Err(ApiError::NotFound(format!("volume backup {id} not found")));
+    }
+    let params = PaginationParams {
+        page: query.page.unwrap_or(1).max(1),
+        per_page: query.per_page.unwrap_or(50).clamp(1, 200),
+    };
+    let runs = volume_backup_execution::Entity::find()
+        .filter(volume_backup_execution::Column::VolumeBackupId.eq(id))
+        .order_by_desc(volume_backup_execution::Column::CreatedAt)
+        .order_by_desc(volume_backup_execution::Column::JobId)
+        .paginate(&state.db, params.limit());
+    let total = runs.num_items().await?;
+    let rows = runs.fetch_page(params.page.saturating_sub(1) as u64).await?;
+    let items = rows.into_iter().map(VolumeBackupExecutionResponse::from).collect();
+    Ok(Json(PaginatedResponse::new(items, &params, usize::try_from(total).unwrap_or(usize::MAX))))
 }
 
 #[cfg(test)]

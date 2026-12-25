@@ -17,6 +17,8 @@ pub mod error;
 pub mod export;
 pub mod git;
 pub mod gpu;
+/// Backup and restore of the panel itself.
+pub mod instance_backup;
 /// Files and directories only their owner reads.
 pub mod private_fs;
 pub mod process;

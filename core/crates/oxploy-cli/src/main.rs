@@ -14,6 +14,7 @@ mod login;
 mod migrate_secret;
 mod panel_port;
 mod recover_secrets;
+mod restore;
 mod serve;
 mod setup;
 mod setup_token;
@@ -223,6 +224,9 @@ enum Commands {
     /// which puts the previous panel back when the new one does not answer
     /// its health check (P16.S04).
     Update(update::UpdateArgs),
+    /// Restore the panel's database and data directory from a web-server
+    /// backup. The panel has to be stopped.
+    Restore(restore::RestoreArgs),
     /// Run health checks against the Oxploy infrastructure.
     Doctor {
         /// Data directory for Oxploy state.
@@ -357,6 +361,7 @@ async fn run() -> anyhow::Result<()> {
         }
         Commands::Openapi { typescript, rust } => cmd_openapi(typescript, rust),
         Commands::Features(args) => features::run(args.json),
+        Commands::Restore(args) => Box::pin(restore::run(args)).await,
         Commands::Doctor { data_dir, database_url } => cmd_doctor(&data_dir, &database_url).await,
     }
 }

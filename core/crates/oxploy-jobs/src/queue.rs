@@ -35,7 +35,7 @@ use std::time::Duration;
 use oxploy_domain::service_dependency::ServiceRef;
 use oxploy_infra::db::entities::enums::{DeploymentStatus, JobActor, JobKind, JobStatus};
 use oxploy_infra::db::entities::job;
-use oxploy_infra::db::entities::{backup_execution, deployment};
+use oxploy_infra::db::entities::{backup_execution, deployment, volume_backup_execution};
 use oxploy_infra::db::services::core::generate_id;
 use sea_orm::sea_query::extension::postgres::PgExpr;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType, SimpleExpr};
@@ -1045,6 +1045,30 @@ async fn sync_backup_execution<C: ConnectionTrait>(
             .col_expr(backup_execution::Column::Error, Expr::value(error.map(str::to_owned)));
     }
     update.exec(db).await?;
+    sync_volume_backup_execution(db, row, to, error).await
+}
+
+async fn sync_volume_backup_execution<C: ConnectionTrait>(
+    db: &C,
+    row: &job::Model,
+    to: JobStatus,
+    error: Option<&str>,
+) -> Result<(), QueueError> {
+    use volume_backup_execution::{Column, Entity};
+
+    let mut update = Entity::update_many()
+        .col_expr(Column::Status, to.as_enum())
+        .col_expr(Column::DurationMs, Expr::value(row.duration_ms))
+        .filter(Column::JobId.eq(row.id.as_str()));
+    if to == JobStatus::Running {
+        update = update.col_expr(Column::StartedAt, Expr::current_timestamp().into());
+    }
+    if is_final(to) {
+        update = update
+            .col_expr(Column::FinishedAt, Expr::current_timestamp().into())
+            .col_expr(Column::Error, Expr::value(error.map(str::to_owned)));
+    }
+    update.exec(db).await?;
     Ok(())
 }
 
@@ -1546,6 +1570,7 @@ async fn finish(
     result: JobResult<JobOutput>,
 ) -> Result<job::Model, QueueError> {
     let gave_up = matches!(result, Err(JobError::Cancelled));
+    let skipped = matches!(result, Err(JobError::Skipped(_)));
     let (ended, error, output) = match result {
         Ok(output) => (JobStatus::Done, None, Some(output)),
         Err(e) => (JobStatus::Failed, Some(e.to_string()), None),
@@ -1557,7 +1582,25 @@ async fn finish(
         if matches!(current.status, JobStatus::Interrupted | JobStatus::Queued) {
             return Ok(current);
         }
-        let to = if gave_up && current.status == JobStatus::CancelRequested {
+        if skipped && current.status == JobStatus::Running {
+            match transition(
+                db,
+                job_id,
+                current.status,
+                JobStatus::CancelRequested,
+                Holder::Worker(worker_id),
+                error.as_deref(),
+            )
+            .await
+            {
+                Ok(_) | Err(QueueError::Conflict { .. }) if retries_left > 0 => {
+                    retries_left -= 1;
+                    continue;
+                }
+                outcome => return outcome,
+            }
+        }
+        let to = if (gave_up || skipped) && current.status == JobStatus::CancelRequested {
             JobStatus::Cancelled
         } else {
             ended
@@ -1617,6 +1660,15 @@ async fn record_result(
             .and_then(serde_json::Value::as_str)
             .filter(|msg| !msg.is_empty())
             .map(str::to_owned);
+        volume_backup_execution::Entity::update_many()
+            .col_expr(
+                volume_backup_execution::Column::FileKey,
+                Expr::value(file.filter(|key| !key.is_empty()).map(str::to_owned)),
+            )
+            .col_expr(volume_backup_execution::Column::SizeBytes, Expr::value(size))
+            .filter(volume_backup_execution::Column::JobId.eq(row.id.as_str()))
+            .exec(db)
+            .await?;
         backup_execution::Entity::update_many()
             .col_expr(
                 backup_execution::Column::FileKey,

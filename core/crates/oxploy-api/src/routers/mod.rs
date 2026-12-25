@@ -2152,6 +2152,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/volume-backups/{id}/run", post(volume_backups::run_volume_backup_manually))
         .route(
+            "/volume-backups/{id}/executions",
+            get(volume_backups::list_volume_backup_executions),
+        )
+        .route(
             "/volume-backups/{id}/restore-with-logs",
             post(volume_backups::restore_volume_backup_with_logs),
         )
