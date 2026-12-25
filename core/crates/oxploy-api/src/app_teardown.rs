@@ -33,7 +33,6 @@ pub async fn remove_standalone(docker: &DockerClient, app_name: &str) -> Result<
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use axum::http::{Method, StatusCode};
     use axum::response::IntoResponse;

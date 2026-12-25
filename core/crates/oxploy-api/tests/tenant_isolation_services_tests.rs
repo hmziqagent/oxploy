@@ -554,6 +554,8 @@ async fn an_admin_of_one_organization_does_not_administer_another() {
     )
     .await;
     assert!(matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "{status}");
+    let listed = format!("/organizations/{}/members", c.org1);
+    expect(s, "GET", &listed, "owner2-token", None, StatusCode::NOT_FOUND).await;
     let role = json!({ "role": "member" }).to_string();
     let members = format!("/organizations/{}/members/{}/role", c.org1, c.admin1_id);
     let (status, _) = call(s, "PATCH", &members, Some("owner2-token"), Some(&role)).await;

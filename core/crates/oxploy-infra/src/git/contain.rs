@@ -215,7 +215,6 @@ pub async fn make_private_dir_on(server: &ServerContext, dir: &Path) -> Result<(
 }
 
 #[cfg(all(test, unix))]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 

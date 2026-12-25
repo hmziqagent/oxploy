@@ -193,7 +193,6 @@ fn split_timestamp(text: &str) -> (Option<DateTime<Utc>>, &str) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

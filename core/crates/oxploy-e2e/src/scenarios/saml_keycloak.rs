@@ -491,7 +491,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("keycloak user created", &status, &201);
 
         env.section("Sign in through Keycloak");
-        let login_json = start_login(&http, &mut ox_jar, env.api_base()).await?;
+        let login_json = start_login(&http, &mut ox_jar, &env.api_base()).await?;
         let redirect_url =
             env.need("idp redirect url", login_json["redirect_url"].as_str().map(str::to_owned))?;
         let (saml_response, relay) = kc_saml_response(&http, &mut kc_jar, &redirect_url).await?;
@@ -518,7 +518,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let replay_reply = acs_post(&http, &mut ox_jar, &acs_url, &saml_response, &relay).await?;
         env.eq("the same response again is refused (replay)", &replay_reply.status, &400);
 
-        let second_login_json = start_login(&http, &mut ox_jar, env.api_base()).await?;
+        let second_login_json = start_login(&http, &mut ox_jar, &env.api_base()).await?;
         let redirect2 = env.need(
             "second idp redirect",
             second_login_json["redirect_url"].as_str().map(str::to_owned),
