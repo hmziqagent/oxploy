@@ -1174,7 +1174,7 @@ async fn backup_for(
     Ok(row)
 }
 
-fn confined_key(
+pub(crate) fn confined_key(
     backup: &oxploy_infra::db::entities::backup::Model,
     key: String,
 ) -> Result<String, ApiError> {

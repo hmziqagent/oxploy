@@ -1187,6 +1187,13 @@ pub async fn create_error_rule(
     if body.window_secs < 60 {
         return Err(refused("window_secs", "must be at least 60".to_owned()));
     }
+    if let Some(group_id) = body.group_id.as_deref().filter(|id| !id.is_empty()) {
+        error_group::Entity::find_by_id(group_id.to_owned())
+            .one(&state.db)
+            .await?
+            .filter(|group| group.settings_id == settings.id)
+            .ok_or_else(|| ApiError::NotFound("error group not found".to_owned()))?;
+    }
     let row = error_alert_rule::ActiveModel {
         id: Set(new_id()),
         settings_id: Set(settings.id.clone()),
@@ -1741,6 +1748,17 @@ async fn monitor_of(
     Ok(row)
 }
 
+async fn require_own_monitors(
+    state: &AppState,
+    settings: &obs_settings::Model,
+    ids: &[String],
+) -> Result<(), ApiError> {
+    for id in ids {
+        monitor_of(state, settings, id).await?;
+    }
+    Ok(())
+}
+
 /// `PATCH /projects/{id}/observability/monitors/{mid}`.
 #[instrument(skip_all)]
 #[utoipa::path(patch, path = "/projects/{id}/observability/monitors/{mid}", operation_id = "observability_update_monitor", tag = "observability", params(("id" = String, Path), ("mid" = String, Path)), request_body = UpdateMonitorRequest, responses((status = 200, body = MonitorResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
@@ -2099,6 +2117,7 @@ pub async fn create_status_page(
 ) -> Result<Json<Value>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Create).await?;
     let settings = require_settings(&state, &proj).await?;
+    require_own_monitors(&state, &settings, &body.monitor_ids).await?;
     if !obs::is_valid_slug(&body.slug) {
         return Err(refused("slug", "must be 1 to 64 letters, digits, '-' or '_'".to_owned()));
     }
@@ -2177,6 +2196,7 @@ pub(crate) async fn public_status_value(
     } else {
         uptime_monitor::Entity::find()
             .filter(uptime_monitor::Column::Id.is_in(monitor_ids.clone()))
+            .filter(uptime_monitor::Column::SettingsId.eq(page.settings_id.clone()))
             .all(&state.db)
             .await?
     };
@@ -2248,6 +2268,9 @@ pub async fn update_status_page(
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let settings = require_settings(&state, &proj).await?;
     let row = page_of(&state, &settings, &pid).await?;
+    if let Some(ids) = &body.monitor_ids {
+        require_own_monitors(&state, &settings, ids).await?;
+    }
     let mut active: status_page::ActiveModel = row.into();
     if let Some(v) = body.title {
         active.title = Set(v);

@@ -2333,6 +2333,7 @@ pub async fn create_application(
     }
     if let Some(build_id) = body.build_id {
         let normalized = crate::routers::proxy_sync::non_empty(build_id);
+        crate::routers::build::require_usable(&auth, &state.db, normalized.as_deref()).await?;
         validate_build_id(&state.db, normalized.as_deref()).await?;
         active.build_id = Set(normalized);
     }
@@ -3250,6 +3251,7 @@ pub async fn update_application(
     }
     if let Some(build_id) = body.build_id {
         let normalized = build_id.and_then(crate::routers::proxy_sync::non_empty);
+        crate::routers::build::require_usable(&auth, &state.db, normalized.as_deref()).await?;
         validate_build_id(&state.db, normalized.as_deref()).await?;
         active.build_id = Set(normalized);
     }

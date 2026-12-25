@@ -815,7 +815,7 @@ async fn resolve_auth_context_from_db(
     let organization_id = membership
         .as_ref()
         .map(|m| m.organization_id.as_str())
-        .or(active_org_id.filter(|_| is_platform_admin))
+        .or_else(|| active_org_id.filter(|_| is_platform_admin))
         .and_then(|id| OrganizationId::parse(id).ok());
 
     AuthContext {

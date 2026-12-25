@@ -519,7 +519,7 @@ pub async fn check_api_key_expiry(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<oxploy_jobs::token_expiry::TokenExpiryReport>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let report = oxploy_jobs::token_expiry::check_api_token_expiry(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to check API token expiry: {e}")))?;

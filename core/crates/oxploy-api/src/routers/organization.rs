@@ -83,6 +83,9 @@ pub async fn create_organization(
 ) -> Result<Json<OrganizationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Organization)?;
     body.validate()?;
+    if body.owner_id != auth.user_id() {
+        auth.require_platform_admin()?;
+    }
     let org =
         oxploy_infra::db::services::core::create_organization(&state.db, body.name, body.owner_id)
             .await?;
