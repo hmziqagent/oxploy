@@ -842,6 +842,15 @@ pub struct UpdateComposeRequest {
     /// (CMP-028, CMP-036).
     #[garde(skip)]
     pub github_id: Option<String>,
+    /// The Azure DevOps account an `azure` compose clones with (GIT-077).
+    #[garde(skip)]
+    pub azure_devops_id: Option<String>,
+    #[garde(skip)]
+    pub azure_project: Option<String>,
+    #[garde(skip)]
+    pub azure_repository: Option<String>,
+    #[garde(skip)]
+    pub azure_branch: Option<String>,
 }
 
 /// Parse a `sourceType` string into the compose source enum.
@@ -852,6 +861,7 @@ fn parse_source_type(value: &str) -> Option<oxploy_infra::db::entities::enums::S
         "gitlab" => Some(SourceTypeCompose::Gitlab),
         "bitbucket" => Some(SourceTypeCompose::Bitbucket),
         "gitea" => Some(SourceTypeCompose::Gitea),
+        "azure" => Some(SourceTypeCompose::Azure),
         "git" => Some(SourceTypeCompose::Git),
         "raw" => Some(SourceTypeCompose::Raw),
         _ => None,
@@ -861,7 +871,7 @@ fn parse_source_type(value: &str) -> Option<oxploy_infra::db::entities::enums::S
 fn unknown_source_type(value: &str) -> ApiError {
     ApiError::BadRequest(format!(
         "unknown compose source type {value:?}: compose_source_type must be one of github, \
-         gitlab, bitbucket, gitea, git, raw"
+         gitlab, bitbucket, gitea, azure, git, raw"
     ))
 }
 
@@ -1004,6 +1014,17 @@ impl SourceColumns {
                     columns.repository = C::BitbucketRepositorySlug;
                 } else if held(&compose.bitbucket_repository) {
                     columns.repository = C::BitbucketRepository;
+                }
+            }
+            SourceTypeCompose::Azure => {
+                if held(&compose.azure_branch) {
+                    columns.branch = C::AzureBranch;
+                }
+                if held(&compose.azure_project) {
+                    columns.owner = C::AzureProject;
+                }
+                if held(&compose.azure_repository) {
+                    columns.repository = C::AzureRepository;
                 }
             }
             SourceTypeCompose::Git => {
@@ -1177,6 +1198,18 @@ pub async fn update_compose(
     }
     if let Some(github_id) = body.github_id {
         active.github_id = Set(Some(github_id));
+    }
+    if let Some(id) = body.azure_devops_id {
+        active.azure_devops_id = Set(Some(id).filter(|id| !id.is_empty()));
+    }
+    if let Some(project) = body.azure_project {
+        active.azure_project = Set(Some(project));
+    }
+    if let Some(repository) = body.azure_repository {
+        active.azure_repository = Set(Some(repository));
+    }
+    if let Some(branch) = body.azure_branch {
+        active.azure_branch = Set(Some(branch));
     }
     if let Some(only_if_changed) = body.only_if_changed {
         // The first deploy under the option is a full one: what a deploy
@@ -5573,6 +5606,9 @@ mod tests {
             bitbucket_repository: None,
             bitbucket_repository_slug: None,
             bitbucket_owner: None,
+            azure_project: None,
+            azure_repository: None,
+            azure_branch: None,
             bitbucket_branch: None,
             gitea_repository: None,
             gitea_owner: None,
@@ -5596,6 +5632,7 @@ mod tests {
             github_id: None,
             gitlab_id: None,
             bitbucket_id: None,
+            azure_devops_id: None,
             gitea_id: None,
             server_id: None,
             network_id: None,

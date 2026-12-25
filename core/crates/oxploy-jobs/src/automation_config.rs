@@ -1445,6 +1445,7 @@ fn parse_source_type(raw: Option<&str>) -> SourceType {
         "git" => SourceType::Git,
         "gitlab" => SourceType::Gitlab,
         "bitbucket" => SourceType::Bitbucket,
+        "azure" => SourceType::Azure,
         "gitea" => SourceType::Gitea,
         "drop" => SourceType::Drop,
         "dockerfile" => SourceType::Dockerfile,
@@ -1578,6 +1579,7 @@ fn parse_compose_source(raw: Option<&str>) -> SourceTypeCompose {
         "github" => SourceTypeCompose::Github,
         "gitlab" => SourceTypeCompose::Gitlab,
         "bitbucket" => SourceTypeCompose::Bitbucket,
+        "azure" => SourceTypeCompose::Azure,
         "gitea" => SourceTypeCompose::Gitea,
         _ => SourceTypeCompose::Raw,
     }

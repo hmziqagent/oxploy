@@ -702,6 +702,49 @@ async fn resolve_gitea_auth_and_url(
     Ok((url, auth))
 }
 
+async fn resolve_azure_auth_and_url(
+    db: &sea_orm::DatabaseConnection,
+    key: Option<&Vec<u8>>,
+    azure_devops_id: Option<&str>,
+    project: Option<&str>,
+    repo: Option<&str>,
+    entity_label: &str,
+) -> Result<(String, GitAuth), ApiError> {
+    let account = match non_empty(azure_devops_id) {
+        Some(id) => {
+            oxploy_infra::db::entities::azure_devops::Entity::find_by_id(id.to_owned())
+                .one(db)
+                .await?
+        }
+        None => None,
+    };
+    let account = account.ok_or_else(|| {
+        ApiError::BadRequest(format!("azure {entity_label} names no Azure DevOps account"))
+    })?;
+    let repo = repo
+        .ok_or_else(|| ApiError::BadRequest(format!("azure {entity_label} has no repository")))?;
+    let url = if oxploy_jobs::deploy::is_own_url(repo) {
+        repo.to_owned()
+    } else {
+        let project = project
+            .ok_or_else(|| ApiError::BadRequest(format!("azure {entity_label} has no project")))?;
+        oxploy_providers::azure::clone_url(&account.organization_url, project, repo)
+    };
+    let token = if same_http_host(&url, &account.organization_url) {
+        oxploy_jobs::git_token::azure_token(key.map(Vec::as_slice), &account)
+            .map_err(|error| ApiError::Upstream(error.to_string()))?
+    } else {
+        None
+    };
+    let auth = GitAuth {
+        ssh_key_path: None,
+        ssh_key_content: None,
+        username: token.as_ref().map(|_| oxploy_providers::azure::CLONE_TOKEN_USER.to_owned()),
+        password: token,
+    };
+    Ok((url, auth))
+}
+
 async fn resolve_bitbucket_auth_and_url(
     db: &sea_orm::DatabaseConnection,
     key: Option<&Vec<u8>>,
@@ -944,6 +987,23 @@ pub(crate) async fn resolve_app_clone_spec(
                 .or_else(|| app.branch.clone());
             (url, branch, auth)
         }
+        SourceType::Azure => {
+            let owner = non_empty(app.azure_project.as_deref()).or(app.owner.as_deref());
+            let repo = non_empty(app.azure_repository.as_deref()).or(app.repository.as_deref());
+            let (url, auth) = resolve_azure_auth_and_url(
+                db,
+                key,
+                app.azure_devops_id.as_deref(),
+                owner,
+                repo,
+                "application",
+            )
+            .await?;
+            let branch = non_empty(app.azure_branch.as_deref())
+                .map(str::to_owned)
+                .or_else(|| app.branch.clone());
+            (url, branch, auth)
+        }
         SourceType::Docker | SourceType::Drop | SourceType::Dockerfile => {
             return Err(ApiError::BadRequest(format!(
                 "patch repository is only supported for git-backed applications (source_type is {:?})",
@@ -1076,6 +1136,23 @@ pub(crate) async fn resolve_compose_clone_spec(
             )
             .await?;
             let branch = non_empty(comp.bitbucket_branch.as_deref())
+                .map(str::to_owned)
+                .or_else(|| comp.branch.clone());
+            (url, branch, auth)
+        }
+        SourceTypeCompose::Azure => {
+            let owner = non_empty(comp.azure_project.as_deref()).or(comp.owner.as_deref());
+            let repo = non_empty(comp.azure_repository.as_deref()).or(comp.repository.as_deref());
+            let (url, auth) = resolve_azure_auth_and_url(
+                db,
+                key,
+                comp.azure_devops_id.as_deref(),
+                owner,
+                repo,
+                "compose",
+            )
+            .await?;
+            let branch = non_empty(comp.azure_branch.as_deref())
                 .map(str::to_owned)
                 .or_else(|| comp.branch.clone());
             (url, branch, auth)

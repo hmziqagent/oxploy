@@ -150,6 +150,20 @@ impl Incoming {
                 incoming.commit_message =
                     kept(&webhook::push_commit_message(provider, &parsed.raw_body));
             }
+            ManualWebhookHost::Azure => {
+                let Some(value) = json else { return incoming };
+                let named = value["eventType"].as_str().unwrap_or_default();
+                incoming.event = event_of(named);
+                incoming.readable = !named.is_empty();
+                if let Some(push) = oxploy_providers::azure::parse_push(&value) {
+                    incoming.repository = kept(&format!("{}/{}", push.project, push.repository));
+                    if let Some(update) = push.updates.first() {
+                        incoming.branch = kept(&update.branch);
+                        incoming.commit_sha = kept(&update.new_commit);
+                        incoming.commit_message = kept(&update.message);
+                    }
+                }
+            }
             ManualWebhookHost::SoftServe => {
                 let event = header("x-softserve-event");
                 incoming.event = event_of(event);

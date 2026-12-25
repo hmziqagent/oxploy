@@ -712,7 +712,9 @@ fn hosted_pull_request_url(
         RepositorySource::Gitlab(_) => ("/-/merge_requests", true),
         RepositorySource::Gitea(_) => ("/pulls", false),
         RepositorySource::Bitbucket => ("/pull-requests", false),
-        RepositorySource::Git | RepositorySource::NoRepository => return None,
+        RepositorySource::Azure(_) | RepositorySource::Git | RepositorySource::NoRepository => {
+            return None;
+        }
     };
     let path = repository_path(owner, repository, nested)?;
     Some(format!(
@@ -1126,6 +1128,7 @@ fn manual_build(
             | SourceType::Github
             | SourceType::Gitlab
             | SourceType::Bitbucket
+            | SourceType::Azure
             | SourceType::Gitea
     ) {
         return Err(super::field_validation_error(

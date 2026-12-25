@@ -2028,14 +2028,14 @@ async fn purge_org_infra_and_channels(
     ids: &OrgCleanupIds,
 ) -> Result<(), ApiError> {
     use oxploy_infra::db::entities::{
-        ai, bitbucket, certificate, cloud_init_script, cloud_provider_token, custom_notification,
-        custom_role, destination, discord, dns_provider, docker_cleanup_execution,
-        email_notification, forward_auth_settings, git_provider, gitea, github, gitlab, gotify,
-        job, lark, mattermost, network, notification, notification_route_channel, ntfy,
-        organization_role, pushover, registry, resend, scim_provider, server, server_certificate,
-        server_health, server_import, server_registry, server_traffic, server_transfer, slack,
-        ssh_key, sso_provider, tag, teams, telegram, telemetry_provider, traffic_rollup,
-        vault_provider,
+        ai, azure_devops, bitbucket, certificate, cloud_init_script, cloud_provider_token,
+        custom_notification, custom_role, destination, discord, dns_provider,
+        docker_cleanup_execution, email_notification, forward_auth_settings, git_provider, gitea,
+        github, gitlab, gotify, job, lark, mattermost, network, notification,
+        notification_route_channel, ntfy, organization_role, pushover, registry, resend,
+        scim_provider, server, server_certificate, server_health, server_import, server_registry,
+        server_traffic, server_transfer, slack, ssh_key, sso_provider, tag, teams, telegram,
+        telemetry_provider, traffic_rollup, vault_provider,
     };
 
     // Server children and servers (must precede `cloud_provider_token` due to
@@ -2205,6 +2205,10 @@ async fn purge_org_infra_and_channels(
             .await?;
         gitlab::Entity::delete_many()
             .filter(gitlab::Column::GitProviderId.is_in(gp.clone()))
+            .exec(txn)
+            .await?;
+        azure_devops::Entity::delete_many()
+            .filter(azure_devops::Column::GitProviderId.is_in(gp.clone()))
             .exec(txn)
             .await?;
         bitbucket::Entity::delete_many()

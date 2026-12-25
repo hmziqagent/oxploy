@@ -35,6 +35,7 @@ pub(crate) fn build_path_of(app: &Model) -> Option<&str> {
         SourceType::Gitlab => app.gitlab_build_path.as_deref(),
         SourceType::Gitea => app.gitea_build_path.as_deref(),
         SourceType::Bitbucket => app.bitbucket_build_path.as_deref(),
+        SourceType::Azure => app.azure_build_path.as_deref(),
         SourceType::Git => app.custom_git_build_path.as_deref(),
         SourceType::Drop => app.drop_build_path.as_deref(),
         _ => app.build_path.as_deref(),

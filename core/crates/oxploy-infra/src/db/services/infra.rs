@@ -15,12 +15,12 @@ use crate::db::entities::enums::{
     ShellType, SqldNode,
 };
 use crate::db::entities::{
-    ai, backup, bitbucket, certificate, custom_notification, deployment, destination, discord,
-    domain, email_notification, engine_database, git_provider, gitea, github, gitlab, gotify, lark,
-    libsql, mariadb, mattermost, mongo, mount, mysql, notification, ntfy, organization, patch,
-    port, postgres, preview_deployment, project_tag, pushover, redirect, redis, registry, resend,
-    resource_transfer, rollback, schedule, security, server_registry, slack, ssh_key, tag, teams,
-    telegram, volume_backup, web_server_settings,
+    ai, azure_devops, backup, bitbucket, certificate, custom_notification, deployment, destination,
+    discord, domain, email_notification, engine_database, git_provider, gitea, github, gitlab,
+    gotify, lark, libsql, mariadb, mattermost, mongo, mount, mysql, notification, ntfy,
+    organization, patch, port, postgres, preview_deployment, project_tag, pushover, redirect,
+    redis, registry, resend, resource_transfer, rollback, schedule, security, server_registry,
+    slack, ssh_key, tag, teams, telegram, volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -584,6 +584,10 @@ pub async fn delete_git_provider<C: ConnectionTrait>(
         gitea::Entity::delete_many().filter(gitea::Column::GitProviderId.eq(id)).exec(db).await?,
         bitbucket::Entity::delete_many()
             .filter(bitbucket::Column::GitProviderId.eq(id))
+            .exec(db)
+            .await?,
+        azure_devops::Entity::delete_many()
+            .filter(azure_devops::Column::GitProviderId.eq(id))
             .exec(db)
             .await?,
     ] {

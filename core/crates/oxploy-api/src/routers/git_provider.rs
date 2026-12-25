@@ -206,8 +206,10 @@ pub struct CreateGitProviderRequest {
     pub provider_type: String,
     #[garde(length(min = 1))]
     pub organization_id: String,
-    #[garde(length(min = 1))]
-    pub user_id: String,
+    /// Ignored: the provider belongs to the member who asks for it.
+    #[garde(skip)]
+    #[serde(default)]
+    pub user_id: Option<String>,
 }
 
 /// Create a new git provider.
@@ -233,6 +235,7 @@ pub async fn create_git_provider(
         "gitlab" => GitProviderType::Gitlab,
         "bitbucket" => GitProviderType::Bitbucket,
         "gitea" => GitProviderType::Gitea,
+        "azure" => GitProviderType::Azure,
         _ => GitProviderType::Github,
     };
 
@@ -244,7 +247,7 @@ pub async fn create_git_provider(
         body.name,
         provider_type,
         organization_id,
-        body.user_id,
+        auth.user_id().clone(),
     )
     .await?;
 
@@ -273,11 +276,12 @@ fn kind_of(name: &str) -> Result<GitProviderType, ApiError> {
         "gitlab" => Ok(GitProviderType::Gitlab),
         "bitbucket" => Ok(GitProviderType::Bitbucket),
         "gitea" => Ok(GitProviderType::Gitea),
+        "azure" => Ok(GitProviderType::Azure),
         other => Err(ApiError::Validation {
             fields: [(
                 "provider_type".to_owned(),
                 vec![format!(
-                    "unknown provider_type '{other}' (accepted: github, gitlab, bitbucket, gitea)"
+                    "unknown provider_type '{other}' (accepted: github, gitlab, bitbucket, gitea, azure)"
                 )],
             )]
             .into(),
@@ -452,7 +456,7 @@ async fn provider_of_account(
     host: GitProviderType,
     account_id: &str,
 ) -> Result<Option<String>, ApiError> {
-    use oxploy_infra::db::entities::{bitbucket, gitea, github, gitlab};
+    use oxploy_infra::db::entities::{azure_devops, bitbucket, gitea, github, gitlab};
     use sea_orm::EntityTrait;
     let id = account_id.to_owned();
     Ok(match host {
@@ -467,6 +471,9 @@ async fn provider_of_account(
         }
         GitProviderType::Gitea => {
             gitea::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
+        }
+        GitProviderType::Azure => {
+            azure_devops::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
         }
     })
 }
@@ -762,6 +769,7 @@ pub async fn test_git_provider(
         GitProviderType::Gitlab => super::gitlab::test_connection(&state, &provider).await?,
         GitProviderType::Gitea => super::gitea::test_connection(&state, &provider).await?,
         GitProviderType::Bitbucket => super::bitbucket::test_connection(&state, &provider).await?,
+        GitProviderType::Azure => super::azure::test_connection(&state, &provider).await?,
     };
     tracing::info!(
         provider_id = %id,
@@ -889,6 +897,7 @@ pub(crate) fn push_host(
         super::manual_webhook::ManualWebhookHost::Gitlab => "gitlab.com",
         super::manual_webhook::ManualWebhookHost::Gitea => "gitea.com",
         super::manual_webhook::ManualWebhookHost::Bitbucket => "bitbucket.org",
+        super::manual_webhook::ManualWebhookHost::Azure => "dev.azure.com",
         super::manual_webhook::ManualWebhookHost::SoftServe => return None,
     };
     Some(push_payload_host(payload).unwrap_or_else(|| default.to_owned()))
@@ -900,10 +909,15 @@ pub(crate) fn push_host(
 /// ([`super::preview_deployment::git_url_host_and_path`]), so that the port of
 /// an instance on another one is kept.
 fn push_payload_host(payload: &serde_json::Value) -> Option<String> {
-    ["/repository/html_url", "/repository/homepage", "/project/web_url"]
-        .into_iter()
-        .filter_map(|pointer| payload.pointer(pointer).and_then(serde_json::Value::as_str))
-        .find_map(|url| super::preview_deployment::git_url_host_and_path(url).map(|(host, _)| host))
+    [
+        "/repository/html_url",
+        "/repository/homepage",
+        "/project/web_url",
+        "/resource/repository/remoteUrl",
+    ]
+    .into_iter()
+    .filter_map(|pointer| payload.pointer(pointer).and_then(serde_json::Value::as_str))
+    .find_map(|url| super::preview_deployment::git_url_host_and_path(url).map(|(host, _)| host))
 }
 
 /// Find applications matching a pushed repository/branch and spawn background
@@ -1714,7 +1728,7 @@ mod tests {
         assert_eq!(req.name, "my-github");
         assert_eq!(req.provider_type, "github");
         assert_eq!(req.organization_id, "org-1");
-        assert_eq!(req.user_id, "user-1");
+        assert_eq!(req.user_id.as_deref(), Some("user-1"));
     }
 
     #[test]
@@ -1734,7 +1748,7 @@ mod tests {
             name: "my-provider".into(),
             provider_type: "github".into(),
             organization_id: "org-1".into(),
-            user_id: "user-1".into(),
+            user_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1745,7 +1759,7 @@ mod tests {
             name: String::new(),
             provider_type: "github".into(),
             organization_id: "org-1".into(),
-            user_id: "user-1".into(),
+            user_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1756,7 +1770,7 @@ mod tests {
             name: "a".repeat(101).into(),
             provider_type: "github".into(),
             organization_id: "org-1".into(),
-            user_id: "user-1".into(),
+            user_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1767,20 +1781,20 @@ mod tests {
             name: "my-provider".into(),
             provider_type: String::new(),
             organization_id: "org-1".into(),
-            user_id: "user-1".into(),
+            user_id: None,
         };
         assert!(req.validate().is_err());
     }
 
     #[test]
-    fn test_create_git_provider_request_validate_empty_user_id() {
+    fn test_create_git_provider_request_ignores_a_missing_user_id() {
         let req = CreateGitProviderRequest {
             name: "my-provider".into(),
             provider_type: "github".into(),
             organization_id: "org-1".into(),
-            user_id: String::new(),
+            user_id: None,
         };
-        assert!(req.validate().is_err());
+        assert!(req.validate().is_ok());
     }
 
     /// PRV-026: a pull-request webhook spawns the preview of a `git`

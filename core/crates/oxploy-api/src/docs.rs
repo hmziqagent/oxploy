@@ -126,6 +126,7 @@ use crate::state::AppState;
         (name = "gitlab", description = "The GitLab account of a git provider (GIT-022)."),
         (name = "bitbucket", description = "The Bitbucket account of a git provider (GIT-022)."),
         (name = "gitea", description = "The Gitea account of a git provider (GIT-022)."),
+        (name = "azure", description = "Azure DevOps repositories, account and service hook (GIT-077)."),
         (name = "destination", description = "S3 backup destination endpoints."),
         (name = "export", description = "Emergency export (BAK-024, P08.S06)."),
         (name = "rollbacks", description = "Rollback management endpoints."),
@@ -674,6 +675,7 @@ use crate::state::AppState;
         crate::routers::application::save_github_provider,
         crate::routers::application::save_gitlab_provider,
         crate::routers::application::save_bitbucket_provider,
+        crate::routers::application::save_azure_provider,
         crate::routers::application::save_gitea_provider,
         crate::routers::application::save_docker_provider,
         crate::routers::application::save_git_provider,
@@ -1383,6 +1385,10 @@ use crate::state::AppState;
         crate::routers::gitea::read_file,
         crate::routers::gitea::get_access_token,
         crate::routers::gitea::refresh_token,
+        crate::routers::azure::list_projects,
+        crate::routers::azure::list_repositories,
+        crate::routers::azure::list_branches,
+        crate::routers::azure::read_file,
 
         crate::routers::destination::list_destinations,
         crate::routers::destination::create_destination,
@@ -1634,6 +1640,7 @@ use crate::state::AppState;
         crate::routers::bitbucket::bitbucket_webhook,
 
         crate::routers::gitea::gitea_webhook,
+        crate::routers::azure::azure_webhook,
 
         crate::routers::manual_webhook::soft_serve_webhook,
 
@@ -1750,12 +1757,13 @@ const MOUNTED: [&str; 42] = [
 
 /// A handler that serves a second path. Each operation of the first path is copied to the
 /// second, under an id of its own, before the mounts.
-const ALIASES: [(&str, &str, &str); 24] = [
+const ALIASES: [(&str, &str, &str); 25] = [
     ("/auth/force-password-reset", "/users/change-password", "users"),
     ("/sso/providers", "/forward-auth/providers", "forward_auth"),
     ("/github/{id}/account", "/gitlab/{id}/account", "gitlab"),
     ("/github/{id}/account", "/bitbucket/{id}/account", "bitbucket"),
     ("/github/{id}/account", "/gitea/{id}/account", "gitea"),
+    ("/github/{id}/account", "/azure/{id}/account", "azure"),
     ("/postgres/{id}/deploy", "/postgres/{id}/deploy-with-logs", "deploy_with_logs"),
     ("/keydb/{id}/clone", "/dragonfly/{id}/clone", "dragonfly"),
     ("/keydb/{id}/clone", "/clickhouse/{id}/clone", "clickhouse"),
