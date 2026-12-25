@@ -232,7 +232,7 @@ impl<'a> PullRequestWebhook<'a> {
 
     /// Whether a commit was pushed to it.
     pub(crate) fn opened_or_synchronized(&self) -> bool {
-        self.action == "opened" || self.action == "synchronize"
+        matches!(self.action, "opened" | "synchronize" | "reopened")
     }
 }
 
