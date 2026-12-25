@@ -353,7 +353,7 @@ pub async fn join_tokens(
     Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let tokens_res = ctx.docker().swarm_join_tokens().await;
     ctx.close().await;

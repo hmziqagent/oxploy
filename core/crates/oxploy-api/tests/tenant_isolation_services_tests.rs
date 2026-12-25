@@ -480,3 +480,101 @@ async fn a_request_cannot_choose_where_a_workflow_posts() {
     assert_eq!(run["pr_url"], "https://git.test/pr/1", "{run}");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn an_organization_owner_cannot_take_over_accounts() {
+    let c = cast().await;
+    let s = &c.state;
+    let owner2 = "owner2-token";
+    for user in [&c.platform_id, &c.owner1_id, &c.outsider_id] {
+        for action in ["ban", "unban", "force-password-reset", "impersonate", "sign-out"] {
+            let uri = format!("/admin/users/{user}/{action}");
+            let (status, _) = call(s, "POST", &uri, Some(owner2), Some("{}")).await;
+            assert_ne!(status, StatusCode::OK, "{uri}");
+        }
+    }
+    let password = json!({ "password": "a-new-password-1" }).to_string();
+    let name = json!({ "first_name": "Renamed" }).to_string();
+    for user in [&c.platform_id, &c.owner1_id] {
+        let uri = format!("/users/{user}");
+        expect(s, "GET", &uri, owner2, None, StatusCode::NOT_FOUND).await;
+        expect(s, "PATCH", &uri, owner2, Some(&password), StatusCode::NOT_FOUND).await;
+        expect(s, "DELETE", &uri, owner2, None, StatusCode::NOT_FOUND).await;
+    }
+    let colleague = format!("/users/{}", c.outsider_id);
+    expect(s, "GET", &colleague, owner2, None, StatusCode::OK).await;
+    expect(s, "PATCH", &colleague, owner2, Some(&password), StatusCode::FORBIDDEN).await;
+    expect(s, "PATCH", &colleague, owner2, Some(&name), StatusCode::FORBIDDEN).await;
+    expect(s, "DELETE", &colleague, owner2, None, StatusCode::FORBIDDEN).await;
+    let admin =
+        json!({ "email": "new-admin@p14.test", "password": "a-new-password-1", "is_admin": true });
+    let admin = admin.to_string();
+    let uri = "/users/with-credentials";
+    expect(s, "POST", uri, owner2, Some(&admin), StatusCode::FORBIDDEN).await;
+    expect(s, "POST", uri, &c.platform_token, Some(&admin), StatusCode::OK).await;
+    expect(s, "PATCH", &colleague, &c.platform_token, Some(&password), StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn the_user_list_holds_only_colleagues() {
+    let c = cast().await;
+    let list = expect(&c.state, "GET", "/users", "owner2-token", None, StatusCode::OK).await;
+    let emails: Vec<_> =
+        list["data"].as_array().unwrap().iter().map(|u| u["email"].as_str().unwrap()).collect();
+    assert_eq!(emails, ["outsider@p14.test", "owner2@p14.test"]);
+    let all = expect(&c.state, "GET", "/users", &c.platform_token, None, StatusCode::OK).await;
+    assert_eq!(all["total"], 6);
+}
+
+#[tokio::test]
+async fn instance_settings_need_a_platform_admin_once_there_are_two_organizations() {
+    let c = cast().await;
+    let s = &c.state;
+    for uri in ["/settings/registration", "/settings/passkeys"] {
+        let body = json!({ "enabled": false }).to_string();
+        expect(s, "PUT", uri, "owner2-token", Some(&body), StatusCode::FORBIDDEN).await;
+    }
+    for uri in ["/whitelabel", "/settings/panel-domain", "/settings/traefik-ports"] {
+        expect(s, "GET", uri, "owner2-token", None, StatusCode::FORBIDDEN).await;
+    }
+    expect(s, "GET", "/whitelabel", &c.platform_token, None, StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn an_admin_of_one_organization_does_not_administer_another() {
+    let c = cast().await;
+    let s = &c.state;
+    let rename = json!({ "name": "Taken" }).to_string();
+    let (status, _) = call(
+        s,
+        "PATCH",
+        &format!("/organizations/{}", c.org1),
+        Some("owner2-token"),
+        Some(&rename),
+    )
+    .await;
+    assert!(matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "{status}");
+    let role = json!({ "role": "member" }).to_string();
+    let members = format!("/organizations/{}/members/{}/role", c.org1, c.admin1_id);
+    let (status, _) = call(s, "PATCH", &members, Some("owner2-token"), Some(&role)).await;
+    assert!(matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "{status}");
+    let own = format!("/organizations/{}", c.org2);
+    expect(s, "PATCH", &own, "owner2-token", Some(&rename), StatusCode::OK).await;
+}
+
+#[tokio::test]
+async fn api_keys_of_another_organization_stay_hidden() {
+    let c = cast().await;
+    let s = &c.state;
+    let body = json!({ "name": "org one key" }).to_string();
+    let (status, key) = call(s, "POST", "/api-keys", Some(&c.owner1_token), Some(&body)).await;
+    assert!(status.is_success(), "{status} {key}");
+    let id = key["id"].as_str().or_else(|| key["api_key"]["id"].as_str()).unwrap().to_owned();
+    let list = expect(s, "GET", "/api-keys", "owner2-token", None, StatusCode::OK).await;
+    assert!(!list.to_string().contains(&id));
+    let uri = format!("/api-keys/{id}");
+    expect(s, "GET", &uri, "owner2-token", None, StatusCode::NOT_FOUND).await;
+    expect(s, "DELETE", &uri, "owner2-token", None, StatusCode::NOT_FOUND).await;
+    let list = expect(s, "GET", "/api-keys", &c.owner1_token, None, StatusCode::OK).await;
+    assert!(list.to_string().contains(&id));
+}

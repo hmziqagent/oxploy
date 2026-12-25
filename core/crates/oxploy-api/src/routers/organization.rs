@@ -913,15 +913,27 @@ async fn require_org_owner_or_admin_read(
     state: &AppState,
     org_id: &str,
 ) -> Result<(), ApiError> {
-    if auth.is_admin() {
+    if auth.is_platform_admin()
+        || (auth.is_admin() && auth.organization_id().as_deref() == Some(org_id))
+    {
         return Ok(());
     }
-    use oxploy_infra::db::entities::organization;
+    use oxploy_infra::db::entities::{member, organization};
     let org = organization::Entity::find_by_id(org_id.to_owned())
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("organization {org_id} not found")))?;
     if org.owner_id == auth.user_id() {
+        return Ok(());
+    }
+    let administers = member::Entity::find()
+        .filter(member::Column::OrganizationId.eq(org_id))
+        .filter(member::Column::UserId.eq(auth.user_id()))
+        .filter(member::Column::Role.is_in(["owner", "admin"]))
+        .one(&state.db)
+        .await?
+        .is_some();
+    if administers {
         return Ok(());
     }
     Err(ApiError::Forbidden("organization owner or admin access required".into()))

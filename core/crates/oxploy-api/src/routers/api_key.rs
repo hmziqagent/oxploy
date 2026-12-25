@@ -185,7 +185,8 @@ pub async fn list_api_keys(
 ) -> Result<Json<PaginatedResponse<ApiKeyResponse>>, ApiError> {
     require_api_key_permission(&auth, Action::Read)?;
 
-    if auth.is_admin() {
+    let owners = managed_key_owners(&auth, &state.db).await?;
+    let Some(owners) = owners else {
         let result = oxploy_infra::db::services::infra::paginate::<
             oxploy_infra::db::entities::api_key::Entity,
         >(&state.db, params.page as u64, params.limit())
@@ -193,15 +194,33 @@ pub async fn list_api_keys(
         let items: Vec<ApiKeyResponse> =
             result.data.into_iter().map(ApiKeyResponse::from).collect();
         return Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)));
-    }
+    };
 
     let keys = oxploy_infra::db::entities::api_key::Entity::find()
-        .filter(oxploy_infra::db::entities::api_key::Column::ReferenceId.eq(auth.user_id()))
+        .filter(oxploy_infra::db::entities::api_key::Column::ReferenceId.is_in(owners))
         .all(&state.db)
         .await?;
     let total = keys.len();
     let items: Vec<ApiKeyResponse> = keys.into_iter().map(ApiKeyResponse::from).collect();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
+}
+
+async fn managed_key_owners(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+) -> Result<Option<std::collections::BTreeSet<String>>, ApiError> {
+    if auth.is_admin() {
+        return crate::tenancy::visible_users(auth, db).await;
+    }
+    Ok(Some(std::collections::BTreeSet::from([auth.user_id()])))
+}
+
+async fn manages_keys_of(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    owner_id: &str,
+) -> Result<bool, ApiError> {
+    Ok(managed_key_owners(auth, db).await?.is_none_or(|owners| owners.contains(owner_id)))
 }
 
 /// Create a new scoped API key.
@@ -319,7 +338,7 @@ pub async fn get_api_key(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound(format!("API key {id} not found")))?;
 
-    if !auth.is_admin() && key.reference_id != auth.user_id() {
+    if !manages_keys_of(&auth, &state.db, &key.reference_id).await? {
         return Err(ApiError::NotFound(format!("API key {id} not found")));
     }
 
@@ -357,7 +376,7 @@ pub async fn update_api_key(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound(format!("API key {id} not found")))?;
 
-    if !auth.is_admin() && existing.reference_id != auth.user_id() {
+    if !manages_keys_of(&auth, &state.db, &existing.reference_id).await? {
         return Err(ApiError::NotFound(format!("API key {id} not found")));
     }
 
@@ -434,7 +453,7 @@ pub async fn revoke_api_key(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound(format!("API key {id} not found")))?;
 
-    if !auth.is_admin() && existing.reference_id != auth.user_id() {
+    if !manages_keys_of(&auth, &state.db, &existing.reference_id).await? {
         return Err(ApiError::NotFound(format!("API key {id} not found")));
     }
 
@@ -474,7 +493,7 @@ pub async fn delete_api_key(
         .map_err(|e| ApiError::Internal(e.to_string()))?
         .ok_or_else(|| ApiError::NotFound(format!("api key {id} not found")))?;
 
-    if !auth.is_admin() && existing.reference_id != auth.user_id() {
+    if !manages_keys_of(&auth, &state.db, &existing.reference_id).await? {
         return Err(ApiError::NotFound(format!("api key {id} not found")));
     }
 

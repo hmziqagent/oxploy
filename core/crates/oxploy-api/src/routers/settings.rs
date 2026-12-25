@@ -227,7 +227,7 @@ pub async fn update_settings(
     State(state): State<AppState>,
     Json(body): Json<UpdateSettingsRequest>,
 ) -> Result<Json<SettingsResponse>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
 
     body.validate()?;
 
@@ -504,7 +504,7 @@ pub async fn set_api_ip_allowlist(
     State(state): State<AppState>,
     Json(body): Json<ApiIpAllowlistRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     body.validate()?;
 
     let validated =
@@ -618,7 +618,7 @@ pub async fn set_registration_settings(
     State(state): State<AppState>,
     Json(body): Json<RegistrationToggleRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     body.validate()?;
 
     use oxploy_infra::db::entities::web_server_settings;
@@ -716,7 +716,7 @@ pub async fn set_passkey_settings(
     State(state): State<AppState>,
     Json(body): Json<PasskeyToggleRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     body.validate()?;
 
     use oxploy_infra::db::entities::web_server_settings;
@@ -832,7 +832,7 @@ pub async fn reload_traefik(
     Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let restart_res = ctx.docker().restart_container(managed_proxy_container_name(), None).await;
     ctx.close().await;
@@ -872,7 +872,7 @@ pub async fn toggle_dashboard(
     State(state): State<AppState>,
     Json(body): Json<ToggleDashboardRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
 
     use oxploy_infra::db::entities::web_server_settings;
     use oxploy_infra::db::services::core::find_web_server_settings;
@@ -990,7 +990,7 @@ pub async fn read_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let writer = oxploy_traefik::writer::ConfigWriter::new(&traefik_dir);
     let config = writer
@@ -1024,7 +1024,7 @@ pub async fn update_traefik_config(
     State(state): State<AppState>,
     Json(body): Json<UpdateTraefikConfigRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let writer = oxploy_traefik::writer::ConfigWriter::new(&traefik_dir);
     writer
@@ -1047,7 +1047,7 @@ pub async fn read_webserver_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let writer = oxploy_traefik::writer::ConfigWriter::new(&traefik_dir);
     let config = writer
@@ -1075,7 +1075,7 @@ pub async fn update_webserver_traefik_config(
     State(state): State<AppState>,
     Json(body): Json<UpdateTraefikConfigRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let writer = oxploy_traefik::writer::ConfigWriter::new(&traefik_dir);
     writer
@@ -1098,7 +1098,7 @@ pub async fn read_middleware_traefik_config(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let writer = oxploy_traefik::writer::ConfigWriter::new(&traefik_dir);
     let config = writer
@@ -1125,7 +1125,7 @@ pub async fn update_middleware_traefik_config(
     State(state): State<AppState>,
     Json(body): Json<UpdateTraefikConfigRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let writer = oxploy_traefik::writer::ConfigWriter::new(&traefik_dir);
     writer
@@ -1252,7 +1252,7 @@ pub async fn write_traefik_env(
     State(state): State<AppState>,
     Json(body): Json<WriteTraefikEnvRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
 
     let mut env = body.env;
     keep_masked_traefik_env(&traefik_env_file_path(&state.config.data_dir), &mut env)?;
@@ -1345,7 +1345,7 @@ pub async fn have_traefik_dashboard_port_enabled(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let Ok(ctx) = state.resolve_server(None).await else {
         return Ok(Json(serde_json::json!({ "enabled": false })));
     };
@@ -1420,7 +1420,7 @@ pub async fn read_traefik_file(
     State(state): State<AppState>,
     Query(query): Query<ReadTraefikFileQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let path = resolve_traefik_file(&traefik_dir, &query.path)?;
     if !path.is_file() {
@@ -1457,7 +1457,7 @@ pub async fn update_traefik_file(
     State(state): State<AppState>,
     Json(body): Json<UpdateTraefikFileRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let path = resolve_traefik_file(&traefik_dir, &body.path)?;
     if let Some(parent) = path.parent() {
@@ -1490,7 +1490,7 @@ pub async fn delete_traefik_file(
     State(state): State<AppState>,
     Query(query): Query<ReadTraefikFileQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let path = resolve_traefik_file(&traefik_dir, &query.path)?;
     if path == traefik_dir.join("traefik.yml") {
@@ -1520,7 +1520,7 @@ pub async fn read_directories(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let mut files = Vec::new();
     if traefik_dir.is_dir()
@@ -1651,7 +1651,7 @@ pub async fn check_infrastructure_health(
     Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     match state.resolve_server(server.server_id.as_deref()).await {
         Ok(ctx) => {
             let ping_res = ctx.docker().ping().await;
@@ -1774,7 +1774,7 @@ pub async fn update_traefik_ports(
     State(state): State<AppState>,
     Json(body): Json<UpdateTraefikPortsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
 
     let http_port = body.ports.first().copied().unwrap_or(80);
     let https_port = body.ports.get(1).copied().unwrap_or(443);
@@ -1861,7 +1861,7 @@ pub async fn get_traefik_ports(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let traefik_dir = std::path::Path::new(&state.config.data_dir).join("traefik");
     let entry = oxploy_traefik::setup::EntryPointPorts::read(&traefik_dir);
     let inspect = match state.resolve_server(None).await {
@@ -2003,7 +2003,7 @@ pub async fn get_builds_concurrency(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
 
     use oxploy_infra::db::entities::web_server_settings;
     use sea_orm::EntityTrait;
@@ -2039,7 +2039,7 @@ pub async fn update_builds_concurrency(
     State(state): State<AppState>,
     Json(body): Json<UpdateGlobalBuildsConcurrencyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     body.validate()?;
 
     use oxploy_infra::db::entities::web_server_settings;
@@ -2094,7 +2094,7 @@ pub async fn get_deployment_queue_limit(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
 
     let limit = oxploy_jobs::concurrency::effective_queue_limit(&state.db, None)
         .await
@@ -2123,7 +2123,7 @@ pub async fn update_deployment_queue_limit(
     State(state): State<AppState>,
     Json(body): Json<UpdateGlobalDeploymentQueueLimitRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     body.validate()?;
 
     use oxploy_infra::db::entities::web_server_settings;
@@ -2270,7 +2270,7 @@ pub async fn have_activate_requests(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<AccessLogSwitchResponse>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let proxy_type = proxy_type_for_server(&state.db, None).await;
     let saved = local_traffic(&state).await?;
     let config = traefik_config_path(&state.config.data_dir);
@@ -2344,7 +2344,7 @@ pub async fn toggle_requests(
 ) -> Result<Json<AccessLogSwitchResponse>, ApiError> {
     use sea_orm::{EntityTrait, sea_query::OnConflict};
 
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let proxy_type = proxy_type_for_server(&state.db, None).await;
     if proxy_type == ProxyType::None {
         return Err(refuse_no_proxy());
@@ -2551,7 +2551,7 @@ pub async fn read_stats_logs(
     State(state): State<AppState>,
     Query(query): Query<StatsPaginationQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let page = query.page.unwrap_or(1);
     let per_page = query.per_page.unwrap_or(50);
 
@@ -2587,7 +2587,7 @@ pub async fn read_stats(
     State(state): State<AppState>,
     Query(query): Query<StatsPaginationQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let page = query.page.unwrap_or(1);
     let per_page = query.per_page.unwrap_or(50);
 
@@ -2648,7 +2648,7 @@ pub async fn update_log_cleanup(
     State(state): State<AppState>,
     Json(body): Json<UpdateLogCleanupRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let cron = body.cron_expression.trim();
     oxploy_jobs::scheduler::validate_cron_expression(cron)
         .map_err(|reason| crate::routers::field_validation_error("cron_expression", reason))?;
@@ -2688,7 +2688,7 @@ pub async fn get_log_cleanup_status(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let settings =
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
     let kept = settings.and_then(|s| s.log_cleanup_cron).filter(|cron| !cron.trim().is_empty());
@@ -2739,7 +2739,7 @@ pub async fn reload_server(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     // Restart the container the panel runs in, as the panel update finds it
     // (P17.S28): a daemon that cannot be asked, or a restart that fails,
     // answers an error instead of the ok this route used to give whatever
@@ -2799,7 +2799,7 @@ pub async fn clean_unused_images(
     Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let prune_res =
         oxploy_jobs::cleanup::prune_unused_images_preserving_rollbacks(&state.db, ctx.docker())
@@ -2830,7 +2830,7 @@ pub async fn clean_unused_volumes(
     Query(server): Query<ConfirmedServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     server.require_confirm()?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let prune_res = ctx.docker().prune_volumes().await;
@@ -2857,7 +2857,7 @@ pub async fn clean_stopped_containers(
     Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let prune_res = ctx.docker().prune_containers().await;
     ctx.close().await;
@@ -2883,7 +2883,7 @@ pub async fn clean_docker_builder(
     Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let prune_res = ctx.docker().prune_build_cache().await;
     ctx.close().await;
@@ -2909,7 +2909,7 @@ pub async fn clean_docker_prune(
     Query(server): Query<ConfirmedServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     server.require_confirm()?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut total_reclaimed: i64 = 0;
@@ -2951,7 +2951,7 @@ pub async fn clean_all(
     Query(server): Query<ConfirmedServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     server.require_confirm()?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut results = serde_json::Map::new();
@@ -3036,7 +3036,7 @@ pub async fn clean_monitoring(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let monitoring_dir = std::path::Path::new(&state.config.data_dir).join("monitoring");
     if monitoring_dir.is_dir() {
         let _ = std::fs::remove_dir_all(&monitoring_dir);
@@ -3072,7 +3072,7 @@ pub async fn clean_all_deployment_queue(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<CleanDeploymentQueueResponse>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let queue = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter::default());
     let cancelled = oxploy_jobs::queue::cancel_queued(&state.db, queue).await?.len();
     Ok(Json(CleanDeploymentQueueResponse {
@@ -3098,7 +3098,7 @@ pub async fn get_docker_disk_usage(
     Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let info_res = ctx.docker().inspect_system().await;
     ctx.close().await;
@@ -3137,7 +3137,7 @@ pub async fn update_docker_cleanup(
     State(state): State<AppState>,
     Json(body): Json<UpdateCleanupRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await?
         .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
@@ -3175,7 +3175,7 @@ pub async fn save_ssh_private_key(
     State(state): State<AppState>,
     Json(body): Json<SaveSshKeyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await?
         .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
@@ -3209,7 +3209,7 @@ pub async fn clean_ssh_private_key(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
         .await?
         .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
@@ -3263,7 +3263,7 @@ pub async fn assign_domain_server(
     State(state): State<AppState>,
     Json(body): Json<AssignDomainRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let moved = super::panel_domain::move_panel_domain(
         &state,
         super::panel_domain::MovePanelDomainRequest {
@@ -3326,7 +3326,7 @@ pub async fn update_server_ip(
     State(state): State<AppState>,
     Json(body): Json<UpdateServerIpRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let existing =
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
     // Upsert, as `update_settings` does: a fresh install has no
@@ -3399,7 +3399,7 @@ pub async fn get_server_ip(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let settings =
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
     let ip = settings.and_then(|s| s.server_ip);

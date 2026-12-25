@@ -160,7 +160,7 @@ pub async fn set_step_up_settings(
     State(state): State<AppState>,
     Json(body): Json<StepUpToggleRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     body.validate()?;
 
     use oxploy_infra::db::entities::web_server_settings;

@@ -5,7 +5,7 @@ use oxploy_infra::db::entities::{
     application, compose, deployment, organization, registry, server,
 };
 use oxploy_infra::db::entities::{environment, project};
-use sea_orm::{DatabaseConnection, EntityTrait, PaginatorTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
 
 fn absent(label: &str) -> ApiError {
     ApiError::NotFound(format!("{label} not found"))
@@ -54,6 +54,14 @@ pub async fn is_operator(auth: &AuthUser, db: &DatabaseConnection) -> Result<boo
         return Ok(true);
     }
     Ok(is_unrestricted(auth) && organization::Entity::find().count(db).await? <= 1)
+}
+
+pub async fn require_instance_admin(
+    auth: &AuthUser,
+    db: &DatabaseConnection,
+) -> Result<(), ApiError> {
+    auth.require_admin()?;
+    require_operator(auth, db).await
 }
 
 pub async fn require_operator(auth: &AuthUser, db: &DatabaseConnection) -> Result<(), ApiError> {
@@ -207,4 +215,23 @@ pub async fn require_deployment(
     } else {
         require_operator(auth, db).await
     }
+}
+
+pub async fn visible_users(
+    auth: &AuthUser,
+    db: &DatabaseConnection,
+) -> Result<Option<std::collections::BTreeSet<String>>, ApiError> {
+    use oxploy_infra::db::entities::member;
+    if auth.is_platform_admin() {
+        return Ok(None);
+    }
+    let mut ids = std::collections::BTreeSet::from([auth.user_id()]);
+    if let Some(organization_id) = auth.organization_id() {
+        let members = member::Entity::find()
+            .filter(member::Column::OrganizationId.eq(organization_id))
+            .all(db)
+            .await?;
+        ids.extend(members.into_iter().map(|member| member.user_id));
+    }
+    Ok(Some(ids))
 }

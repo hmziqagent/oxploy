@@ -171,7 +171,7 @@ pub async fn create(
     State(state): State<AppState>,
     Json(body): Json<CreateInstanceVariableRequest>,
 ) -> Result<(StatusCode, Json<InstanceVariableResponse>), ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let name = unique(&state, &body.name, None).await?;
     if body.secret && state.encryption_key.is_none() {
         return Err(ApiError::BadRequest(
@@ -202,7 +202,7 @@ pub async fn update(
     Path(id): Path<String>,
     Json(body): Json<UpdateInstanceVariableRequest>,
 ) -> Result<Json<InstanceVariableResponse>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let existing = instance_variable::by_id(&state.db, key(&state), &id)
         .await
         .map_err(unreadable)?
@@ -244,7 +244,7 @@ pub async fn delete(
     Path(id): Path<String>,
     Query(query): Query<DeleteQuery>,
 ) -> Result<StatusCode, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     if query.confirm != Some(true) {
         return Err(ApiError::BadRequest(
             "confirm must be true: a deploy of a resource that still refers to the variable fails \

@@ -236,7 +236,7 @@ pub async fn ban_user(
     Path(id): Path<String>,
     Json(body): Json<BanUserRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     body.validate()?;
     let user = auth_service::find_user_by_id(&state.db, &id)
         .await?
@@ -303,7 +303,7 @@ pub async fn unban_user(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     let user = auth_service::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
@@ -357,7 +357,7 @@ pub async fn force_password_reset(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     let target = auth_service::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
@@ -574,7 +574,7 @@ pub async fn impersonate_user(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
 
     // Cannot chain impersonations: the admin's current cookie must map to a
     // non-impersonated session.

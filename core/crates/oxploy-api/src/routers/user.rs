@@ -15,7 +15,7 @@ use oxploy_auth::hash_password;
 use oxploy_domain::permission_resolver::resolve_permissions;
 use oxploy_domain::permissions::{Action, ResourceType};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set,
     TransactionTrait, sea_query::Expr,
 };
 use serde::{Deserialize, Serialize};
@@ -103,7 +103,19 @@ pub async fn get_current_user(
     Ok(Json(response))
 }
 
-/// List all users.
+async fn require_visible_user(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<(), ApiError> {
+    match crate::tenancy::visible_users(auth, db).await? {
+        Some(ids) if !ids.contains(id) => Err(ApiError::NotFound(format!("user {id} not found"))),
+        _ => Ok(()),
+    }
+}
+
+/// List the users the caller may see: everyone for an instance administrator, else the members
+/// of the caller's organization.
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -120,6 +132,17 @@ pub async fn list_users(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<UserResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::User)?;
+    if let Some(ids) = crate::tenancy::visible_users(&auth, &state.db).await? {
+        use oxploy_infra::db::entities::user;
+        let users = user::Entity::find()
+            .filter(user::Column::Id.is_in(ids))
+            .order_by_asc(user::Column::Email)
+            .all(&state.db)
+            .await?;
+        let total = users.len();
+        let items = users.into_iter().map(UserResponse::from).collect();
+        return Ok(Json(PaginatedResponse::from_slice(items, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::user::Entity,
     >(&state.db, params.page as u64, params.limit())
@@ -245,6 +268,9 @@ pub async fn create_user_with_credentials(
     Json(body): Json<CreateUserWithCredentialsRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
     auth.require_admin()?;
+    if body.is_admin == Some(true) {
+        auth.require_platform_admin()?;
+    }
     body.validate()?;
 
     if oxploy_infra::db::services::auth::email_taken(&state.db, &body.email, None).await? {
@@ -322,6 +348,7 @@ pub async fn get_user(
     Path(id): Path<String>,
 ) -> Result<Json<UserResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::User)?;
+    require_visible_user(&auth, &state.db, &id).await?;
     let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
@@ -370,8 +397,9 @@ pub async fn update_user(
     Json(body): Json<UpdateUserRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::User)?;
-    if body.force_password_reset.is_some() {
-        auth.require_admin()?;
+    require_visible_user(&auth, &state.db, &id).await?;
+    if id != auth.user_id() || body.password.is_some() || body.force_password_reset.is_some() {
+        auth.require_platform_admin()?;
     }
     check_email(body.email.as_deref())?;
     body.validate()?;
@@ -462,6 +490,8 @@ pub async fn delete_user(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::User)?;
+    require_visible_user(&auth, &state.db, &id).await?;
+    auth.require_platform_admin()?;
     let target = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
@@ -1244,7 +1274,7 @@ pub async fn revoke_session(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("session {id} not found")))?;
-    if target.user_id != auth.user_id() && !auth.is_admin() {
+    if target.user_id != auth.user_id() && !auth.is_platform_admin() {
         return Err(ApiError::Forbidden("cannot revoke another user's session".into()));
     }
     oxploy_infra::db::services::auth::revoke_session(&state.db, &target.id).await?;
