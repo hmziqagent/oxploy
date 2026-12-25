@@ -393,6 +393,13 @@ pub struct NotificationMessage {
     /// When set, only the channels of these organizations take the message.
     #[serde(skip)]
     pub organization_ids: Option<Vec<String>>,
+    /// The server the message is about. Never sent.
+    #[serde(skip)]
+    pub server_id: Option<String>,
+    /// The organization that owns what the message is about, when it has
+    /// neither a project nor a server. Never sent.
+    #[serde(skip)]
+    pub owner_organization_id: Option<String>,
 }
 
 impl NotificationMessage {
@@ -407,6 +414,8 @@ impl NotificationMessage {
             service_id: None,
             project_id: None,
             organization_ids: None,
+            server_id: None,
+            owner_organization_id: None,
         }
     }
 
@@ -419,6 +428,18 @@ impl NotificationMessage {
     /// Name the project the message is about.
     pub fn project(mut self, project_id: impl Into<String>) -> Self {
         self.project_id = Some(project_id.into());
+        self
+    }
+
+    /// Name the server the message is about.
+    pub fn server(mut self, server_id: impl Into<String>) -> Self {
+        self.server_id = Some(server_id.into());
+        self
+    }
+
+    /// Name the organization that owns what the message is about.
+    pub fn organization(mut self, organization_id: impl Into<String>) -> Self {
+        self.owner_organization_id = Some(organization_id.into());
         self
     }
 

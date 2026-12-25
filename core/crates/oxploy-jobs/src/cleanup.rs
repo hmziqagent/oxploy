@@ -398,7 +398,8 @@ pub async fn run_cleanup_for_job(
             result.containers_removed,
             result.images_removed,
             result.bytes_freed,
-        ),
+        )
+        .server(&result.server_id),
     )
     .await;
 

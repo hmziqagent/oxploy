@@ -861,7 +861,7 @@ async fn resolve_identity(
     identity: Identity,
     link_user_id: Option<String>,
 ) -> Result<oxploy_infra::db::entities::user::Model, ApiError> {
-    use oxploy_infra::db::entities::{account, user};
+    use oxploy_infra::db::entities::{account, sso_email_match, user};
     use oxploy_infra::db::services::auth as auth_service;
 
     let existing = match identity.subject.as_deref() {
@@ -916,20 +916,13 @@ async fn resolve_identity(
 
     let email = identity
         .email
+        .clone()
         .ok_or_else(|| ApiError::Upstream("identity provider returned no email".into()))?;
     let domain_authorized = email_matches_domain(&email, &provider.domain);
 
     let user = if let Some(user) = auth_service::find_user_by_email(&state.db, &email).await? {
-        let may_link = identity.email_verified == Some(true)
-            && domain_authorized
-            && user.role != "admin"
-            && is_member(&state.db, provider.organization_id.as_deref(), &user.id).await?
-            && account::Entity::find()
-                .filter(account::Column::ProviderId.eq(&identity.namespace))
-                .filter(account::Column::UserId.eq(&user.id))
-                .one(&state.db)
-                .await?
-                .is_none();
+        let may_link =
+            may_link_by_email(state, provider, &identity, &user, domain_authorized).await?;
         if !may_link {
             return Err(ApiError::Forbidden(
                 "this account is not linked to this provider: sign in to it and link the \
@@ -963,7 +956,11 @@ async fn resolve_identity(
             }
         }
         let created = active.update(&state.db).await?;
-        if let Some(org_id) = &provider.organization_id
+        let joined = match &provider.organization_id {
+            Some(id) => Some(id.clone()),
+            None => auth_service::only_organization_id(&state.db).await?,
+        };
+        if let Some(org_id) = &joined
             && let Err(e) = auto_join_organization(&state.db, org_id, &created.id).await
         {
             tracing::warn!(error = %e, org_id = %org_id, "SSO auto-join failed");
@@ -975,8 +972,45 @@ async fn resolve_identity(
     if let Some(subject) = identity.subject {
         auth_service::create_account(&state.db, user.id.clone(), identity.namespace, subject, None)
             .await?;
+        sso_email_match::Entity::delete_by_id(user.id.clone()).exec(&state.db).await?;
     }
     Ok(user)
+}
+
+async fn may_link_by_email(
+    state: &AppState,
+    provider: &oxploy_infra::db::entities::sso_provider::Model,
+    identity: &Identity,
+    user: &oxploy_infra::db::entities::user::Model,
+    domain_authorized: bool,
+) -> Result<bool, ApiError> {
+    use oxploy_infra::db::entities::{account, sso_email_match};
+
+    let one_organization =
+        oxploy_infra::db::services::auth::only_organization_id(&state.db).await?.is_some();
+    let trusted = provider.organization_id.is_none()
+        || (is_member(&state.db, provider.organization_id.as_deref(), &user.id).await?
+            && (user.role != "admin" || one_organization));
+    if !trusted {
+        return Ok(false);
+    }
+    let linked_already = account::Entity::find()
+        .filter(account::Column::ProviderId.eq(&identity.namespace))
+        .filter(account::Column::UserId.eq(&user.id))
+        .one(&state.db)
+        .await?
+        .is_some();
+    if linked_already {
+        return Ok(false);
+    }
+    if identity.email_verified == Some(true) && domain_authorized {
+        return Ok(true);
+    }
+    let from_before_links =
+        sso_email_match::Entity::find_by_id(user.id.clone()).one(&state.db).await?.is_some();
+    Ok(from_before_links
+        && identity.email_verified != Some(false)
+        && (domain_authorized || provider.organization_id.is_none() || one_organization))
 }
 
 async fn is_member(
@@ -1155,19 +1189,22 @@ pub async fn sso_callback(
         .await
         .map_err(|e| ApiError::Upstream(format!("userinfo parse failed: {e}")))?;
 
+    let subject = claims
+        .sub
+        .filter(|sub| !sub.is_empty())
+        .ok_or_else(|| ApiError::Upstream("identity provider returned no sub".into()))?;
+    let email = claims
+        .email
+        .filter(|email| !email.is_empty())
+        .or_else(|| subject.contains('@').then(|| subject.clone()));
     let identity = Identity {
         namespace: format!("oidc:{}", provider.provider_id),
-        subject: Some(
-            claims
-                .sub
-                .filter(|sub| !sub.is_empty())
-                .ok_or_else(|| ApiError::Upstream("identity provider returned no sub".into()))?,
-        ),
+        subject: Some(subject),
         email_verified: claims
             .email_verified
             .as_ref()
             .map(|value| value.as_bool() == Some(true) || value.as_str() == Some("true")),
-        email: claims.email.filter(|email| !email.is_empty()),
+        email,
         display_name: None,
     };
     let user = resolve_identity(&state, &provider, identity, payload.user_id).await?;

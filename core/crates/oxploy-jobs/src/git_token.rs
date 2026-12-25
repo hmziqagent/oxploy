@@ -570,19 +570,13 @@ fn broken_message(name: &str, host: TokenHost, reason: &str) -> NotificationMess
     .field("provider", name.to_owned())
 }
 
-/// The name of the provider an account belongs to, or the account's id when
-/// neither can be read.
-async fn provider_name(db: &DatabaseConnection, host: TokenHost, account_id: &str) -> String {
-    let Some(row) = Row::find(db, host, account_id).await.ok().flatten() else {
-        return account_id.to_owned();
-    };
-    let id = row.git_provider_id().to_owned();
-    git_provider::Entity::find_by_id(id)
-        .one(db)
-        .await
-        .ok()
-        .flatten()
-        .map_or_else(|| account_id.to_owned(), |provider| provider.name)
+async fn provider_of(
+    db: &DatabaseConnection,
+    host: TokenHost,
+    account_id: &str,
+) -> Option<git_provider::Model> {
+    let row = Row::find(db, host, account_id).await.ok().flatten()?;
+    git_provider::Entity::find_by_id(row.git_provider_id().to_owned()).one(db).await.ok().flatten()
 }
 
 /// Read a token through [`usable_token`], and tell the members when the
@@ -604,13 +598,12 @@ async fn use_token(
     let result = usable_token(&account, force).await;
     if let Err(TokenError::Refresh { newly_broken: true, source, provider }) = &result {
         warn!(host = provider, account = account_id, reason = %source, "git provider marked broken");
-        let name = provider_name(db, host, account_id).await;
-        crate::notify_event(
-            db,
-            NotificationEvent::AppBuildError,
-            broken_message(&name, host, &source.to_string()),
-        )
-        .await;
+        let message = match provider_of(db, host, account_id).await {
+            Some(owner) => broken_message(&owner.name, host, &source.to_string())
+                .organization(owner.organization_id),
+            None => broken_message(account_id, host, &source.to_string()),
+        };
+        crate::notify_event(db, NotificationEvent::AppBuildError, message).await;
     }
     result
 }

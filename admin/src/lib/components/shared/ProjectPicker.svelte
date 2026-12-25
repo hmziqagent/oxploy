@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { useQuery } from "$lib/api/use-query.svelte";
-	import { apiFetchList, type Project, type Schema } from "$lib/api/client";
+	import { apiFetchList, type Project } from "$lib/api/client";
+	import type { Schema } from "$lib/api/generated";
 
 	let {
 		projects = $bindable(),

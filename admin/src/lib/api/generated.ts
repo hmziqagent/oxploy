@@ -139,6 +139,10 @@ export interface components {
 			/** Stored server id whose daemon joins the local Swarm. */
 			"server_id": string;
 		};
+		"AddSuppressionBody": {
+			"detail"?: string;
+			"email": string;
+		};
 		"AdminSetupRequest": {
 			"email": string;
 			"name"?: string | null;
@@ -406,8 +410,12 @@ export interface components {
 			"id": string;
 			"name"?: string | null;
 			"prefix"?: string | null;
+			/** The projects the key is limited to; `null` on a key with no limit (IAM-044). */
+			"project_ids"?: string[] | null;
 			"rate_limit_enabled"?: boolean | null;
 			"scopes": components["schemas"]["TokenScope"][];
+			/** The services the key is limited to; `null` on a key with no limit. */
+			"service_ids"?: string[] | null;
 			"updated_at": string;
 			"warning"?: string | null;
 		};
@@ -446,6 +454,8 @@ export interface components {
 			"ses_access_key_id": string;
 			"ses_region": string;
 			"ses_secret_configured": boolean;
+			/** The SNS topic SES reports bounces and complaints to. */
+			"ses_sns_topic_arn": string;
 			"smtp_host": string;
 			"smtp_password_configured": boolean;
 			"smtp_port": number;
@@ -664,13 +674,26 @@ export interface components {
 		};
 		"AuditLogResponse": {
 			"action": string;
+			"api_key_id"?: string | null;
+			"api_key_name"?: string | null;
+			/** `session`, `api_key`, `service_user`, `impersonation`, or how a sign-in was tried. */
+			"auth_method"?: string | null;
+			/** `[{"field", "old", "new"}]`, with secrets replaced. */
+			"changes"?: Record<string, unknown>[] | null;
 			"created_at": string;
 			"id": string;
+			/** The administrator acting as `user_id`. */
+			"impersonator_id"?: string | null;
+			"ip_address"?: string | null;
 			"metadata"?: string | null;
 			"organization_id"?: string | null;
+			/** `success`, `denied` or `failed`; `null` on entries older than outcomes. */
+			"outcome"?: string | null;
 			"resource_id"?: string | null;
 			"resource_name"?: string | null;
 			"resource_type": string;
+			"status_code"?: number | null;
+			"user_agent"?: string | null;
 			"user_email": string;
 			"user_id"?: string | null;
 			"user_role": string;
@@ -728,6 +751,28 @@ export interface components {
 			"target_type": string;
 			"timezone": string;
 			"updated_at": string;
+		};
+		"AzureBranchItem": {
+			/** Tip commit id. */
+			"commit_sha": string;
+			/** Branch name. */
+			"name": string;
+		};
+		"AzureProjectItem": {
+			/** Project id. */
+			"id": string;
+			/** Project name. */
+			"name": string;
+		};
+		"AzureRepositoryItem": {
+			/** Default branch. */
+			"default_branch"?: string | null;
+			/** `project/name`. */
+			"full_name": string;
+			/** Repository name. */
+			"name": string;
+			/** The project it is in. */
+			"project": string;
 		};
 		"BackupCodesRequest": {
 			/** Current TOTP code, for an account without a password. */
@@ -1648,10 +1693,14 @@ export interface components {
 		"CreateApiKeyRequest": {
 			"expires_in_days"?: number | null;
 			"name"?: string | null;
+			/** Limit the key to these projects, on top of its scopes. With `service_ids` left out or empty too, the key has no limit. */
+			"project_ids"?: string[] | null;
 			"rate_limit_max"?: number | null;
 			"rate_limit_time_window"?: number | null;
 			/** Token capability scopes (`read`, `read:sensitive`, `write`, `deploy`, `root`). Defaults to `["read"]` when omitted (IAM-012). */
 			"scopes"?: components["schemas"]["TokenScope"][] | null;
+			/** Limit the key to these services (applications, compose stacks, databases). */
+			"service_ids"?: string[] | null;
 		};
 		"CreateApiKeyResponse": {
 			"created_at": string;
@@ -1986,7 +2035,8 @@ export interface components {
 			"name": string;
 			"organization_id": string;
 			"provider_type": string;
-			"user_id": string;
+			/** Ignored: the provider belongs to the member who asks for it. */
+			"user_id"?: string | null;
 		};
 		"CreateGrantRequest": {
 			/** Lifetime in seconds, 60 to 31536000. None never expires. */
@@ -2105,6 +2155,8 @@ export interface components {
 			"notification_type": string;
 			/** An application-observability alarm fired or resolved (APM-015). */
 			"observability_alarm"?: boolean;
+			/** Limit the channel to these projects of its organization. Left out or empty means all. */
+			"project_ids"?: string[] | null;
 			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
 			"proxy_down"?: boolean;
 			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
@@ -2112,6 +2164,8 @@ export interface components {
 			"restart_limit_reached"?: boolean;
 			/** A scheduled task finished, well or badly (NTF-018). */
 			"scheduled_task"?: boolean;
+			/** Security events (NTF-033). Off unless asked for. */
+			"security_alert"?: boolean;
 			"server_backup"?: boolean;
 			"server_restart"?: boolean;
 			"server_threshold"?: boolean;
@@ -3489,6 +3543,8 @@ export interface components {
 			"restart_limit_reached"?: boolean | null;
 			/** A scheduled task finished, well or badly (NTF-018). */
 			"scheduled_task"?: boolean | null;
+			/** Security events (NTF-033). */
+			"security_alert"?: boolean | null;
 			/** Panel backup finished. */
 			"server_backup"?: boolean | null;
 			/** Panel restarted. */
@@ -4844,6 +4900,8 @@ export interface components {
 			"notification_type": string;
 			/** An application-observability alarm fired or resolved (APM-015). */
 			"observability_alarm": boolean;
+			/** The projects the channel is limited to; `null` means all (NTF-034). */
+			"project_ids"?: string[] | null;
 			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
 			"proxy_down": boolean;
 			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
@@ -4852,6 +4910,8 @@ export interface components {
 			"restart_limit_reached": boolean;
 			/** A scheduled task finished, well or badly (NTF-018). */
 			"scheduled_task": boolean;
+			/** A security event an administrator should know of (NTF-033). */
+			"security_alert": boolean;
 			"server_backup": boolean;
 			"server_restart": boolean;
 			"server_threshold": boolean;
@@ -5163,7 +5223,7 @@ export interface components {
 		};
 		"PaginatedResponse_ApiKeyResponse": {
 			/** The items on this page. */
-			"data": ({ "created_at": string; "enabled"?: boolean | null; "expiration_warning_sent_at"?: string | null; "expires_at"?: string | null; "id": string; "name"?: string | null; "prefix"?: string | null; "rate_limit_enabled"?: boolean | null; "scopes": components["schemas"]["TokenScope"][]; "updated_at": string; "warning"?: string | null })[];
+			"data": ({ "created_at": string; "enabled"?: boolean | null; "expiration_warning_sent_at"?: string | null; "expires_at"?: string | null; "id": string; "name"?: string | null; "prefix"?: string | null; "project_ids"?: string[] | null; "rate_limit_enabled"?: boolean | null; "scopes": components["schemas"]["TokenScope"][]; "service_ids"?: string[] | null; "updated_at": string; "warning"?: string | null })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5187,7 +5247,7 @@ export interface components {
 		};
 		"PaginatedResponse_AuditLogResponse": {
 			/** The items on this page. */
-			"data": ({ "action": string; "created_at": string; "id": string; "metadata"?: string | null; "organization_id"?: string | null; "resource_id"?: string | null; "resource_name"?: string | null; "resource_type": string; "user_email": string; "user_id"?: string | null; "user_role": string })[];
+			"data": ({ "action": string; "api_key_id"?: string | null; "api_key_name"?: string | null; "auth_method"?: string | null; "changes"?: Record<string, unknown>[] | null; "created_at": string; "id": string; "impersonator_id"?: string | null; "ip_address"?: string | null; "metadata"?: string | null; "organization_id"?: string | null; "outcome"?: string | null; "resource_id"?: string | null; "resource_name"?: string | null; "resource_type": string; "status_code"?: number | null; "user_agent"?: string | null; "user_email": string; "user_id"?: string | null; "user_role": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5427,7 +5487,7 @@ export interface components {
 		};
 		"PaginatedResponse_NotificationResponse": {
 			/** The items on this page. */
-			"data": ({ "api_token_expiring": boolean; "app_build_error": boolean; "app_deploy": boolean; "app_unhealthy": boolean; "backup_failed": boolean; "certificate_expiring": boolean; "cloud_provision_failed": boolean; "container_status_changed": boolean; "created_at": string; "database_backup": boolean; "docker_cleanup": boolean; "high_disk_usage": boolean; "id": string; "image_update_available": boolean; "name": string; "notification_type": string; "observability_alarm": boolean; "proxy_down": boolean; "proxy_outdated": boolean; "restart_limit_reached": boolean; "scheduled_task": boolean; "server_backup": boolean; "server_restart": boolean; "server_threshold": boolean; "server_unreachable": boolean; "server_updates_pending": boolean; "service_id"?: string | null; "service_type"?: string | null; "swarm_unhealthy": boolean; "updated_at": string; "version_mismatch": boolean; "volume_backup": boolean; "weekly_digest": boolean })[];
+			"data": ({ "api_token_expiring": boolean; "app_build_error": boolean; "app_deploy": boolean; "app_unhealthy": boolean; "backup_failed": boolean; "certificate_expiring": boolean; "cloud_provision_failed": boolean; "container_status_changed": boolean; "created_at": string; "database_backup": boolean; "docker_cleanup": boolean; "high_disk_usage": boolean; "id": string; "image_update_available": boolean; "name": string; "notification_type": string; "observability_alarm": boolean; "project_ids"?: string[] | null; "proxy_down": boolean; "proxy_outdated": boolean; "restart_limit_reached": boolean; "scheduled_task": boolean; "security_alert": boolean; "server_backup": boolean; "server_restart": boolean; "server_threshold": boolean; "server_unreachable": boolean; "server_updates_pending": boolean; "service_id"?: string | null; "service_type"?: string | null; "swarm_unhealthy": boolean; "updated_at": string; "version_mismatch": boolean; "volume_backup": boolean; "weekly_digest": boolean })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -6924,6 +6984,22 @@ export interface components {
 			"organization_id": string;
 			"providers": components["schemas"]["AiCustomProviderInput"][];
 		};
+		"SaveAzureProviderRequest": {
+			"azure_branch"?: string | null;
+			"azure_build_path"?: string | null;
+			/** The Azure DevOps account, as `GET /azure/{id}/account` names it. */
+			"azure_devops_id"?: string | null;
+			/** The project. */
+			"azure_project"?: string | null;
+			/** The repository of the project. */
+			"azure_repository"?: string | null;
+			"enable_submodules"?: boolean | null;
+			"git_commit_sha"?: string | null;
+			/** Git clone options. An empty `git_commit_sha` clears the pin. */
+			"git_lfs_enabled"?: boolean | null;
+			"git_shallow_clone_enabled"?: boolean | null;
+			"watch_paths"?: unknown;
+		};
 		"SaveBitbucketProviderRequest": {
 			"bitbucket_branch"?: string | null;
 			"bitbucket_build_path"?: string | null;
@@ -7796,6 +7872,17 @@ export interface components {
 			"ai_id"?: string | null;
 			"prompt"?: string;
 		};
+		"SuppressionResponse": {
+			"created_at": string;
+			"detail": string;
+			"email": string;
+			"id": string;
+			/** `bounce`, `complaint` or `manual`. */
+			"reason": string;
+		};
+		"SuppressionsResponse": {
+			"items": components["schemas"]["SuppressionResponse"][];
+		};
 		"SwarmNodeSummary": {
 			"availability"?: string | null;
 			"hostname"?: string | null;
@@ -8429,11 +8516,15 @@ export interface components {
 			/** Update expiration to `now + expires_in_days` (resets expiry warning flag). */
 			"expires_in_days"?: number | null;
 			"name"?: string | null;
+			/** Replace the projects the key is limited to. When both lists end up empty the key has no limit. */
+			"project_ids"?: string[] | null;
 			"rate_limit_enabled"?: boolean | null;
 			"rate_limit_max"?: number | null;
 			"rate_limit_time_window"?: number | null;
 			/** Replace the token's capability scopes (clears any legacy root warning). */
 			"scopes"?: components["schemas"]["TokenScope"][] | null;
+			/** Replace the services the key is limited to. */
+			"service_ids"?: string[] | null;
 		};
 		"UpdateApplicationRequest": {
 			"add_path_prefix"?: string | null;
@@ -8618,6 +8709,11 @@ export interface components {
 		};
 		"UpdateComposeRequest": {
 			"auto_deploy"?: boolean | null;
+			"azure_branch"?: string | null;
+			/** The Azure DevOps account an `azure` compose clones with (GIT-077). */
+			"azure_devops_id"?: string | null;
+			"azure_project"?: string | null;
+			"azure_repository"?: string | null;
 			"branch"?: string | null;
 			/** Compose command that builds the images before the stack starts (CMP-012). Sanitized like the start command, here at save time. */
 			"build_command"?: string | null;
@@ -8849,6 +8945,8 @@ export interface components {
 			"notification_type"?: string | null;
 			/** An application-observability alarm fired or resolved (APM-015). */
 			"observability_alarm"?: boolean | null;
+			/** Replace the projects the channel is limited to. An empty list means all. */
+			"project_ids"?: string[] | null;
 			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
 			"proxy_down"?: boolean | null;
 			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
@@ -8856,6 +8954,8 @@ export interface components {
 			"restart_limit_reached"?: boolean | null;
 			/** A scheduled task finished, well or badly (NTF-018). */
 			"scheduled_task"?: boolean | null;
+			/** Security events (NTF-033). */
+			"security_alert"?: boolean | null;
 			"server_backup"?: boolean | null;
 			"server_restart"?: boolean | null;
 			"server_threshold"?: boolean | null;
@@ -9027,6 +9127,8 @@ export interface components {
 			"blob_quota_bytes"?: number | null;
 			"blob_region"?: string | null;
 			"blob_secret_key"?: string | null;
+			/** Replace a DKIM record that Oxploy did not make. */
+			"dkim_overwrite"?: boolean | null;
 			"dkim_selector"?: string | null;
 			"email_dns_provider_id"?: string | null;
 			"email_domain"?: string | null;
@@ -9042,6 +9144,8 @@ export interface components {
 			"ses_access_key_id"?: string | null;
 			"ses_region"?: string | null;
 			"ses_secret_key"?: string | null;
+			/** Empty clears it. */
+			"ses_sns_topic_arn"?: string | null;
 			"smtp_host"?: string | null;
 			"smtp_password"?: string | null;
 			"smtp_port"?: number | null;
@@ -9299,13 +9403,19 @@ export interface components {
 			"name": string;
 		};
 		"UsageResponse": {
+			"cache_creation_tokens": number;
+			"cache_read_tokens": number;
 			"completion_tokens": number;
 			"cost_cents": number;
+			/** Exact cost in millionths of a dollar. */
+			"cost_micro_usd": number;
 			"created_at": string;
 			"endpoint": string;
 			"id": string;
 			"key_id": string;
 			"model": string;
+			/** `table`, `assumed`, `flat` or `estimated`. */
+			"price_source": string;
 			"prompt_tokens": number;
 			"status_code": number;
 			"total_tokens": number;
@@ -9758,6 +9868,8 @@ export const operations: Record<string, Operation> = {
 	"post /ai": { request: "CreateAiRequest", response: "AiResponse" },
 	"post /ai-gateway/v1/chat/completions": { request: null, response: null },
 	"post /ai-gateway/v1/embeddings": { request: null, response: null },
+	"post /ai-gateway/v1/messages": { request: null, response: null },
+	"post /ai-gateway/v1/messages/count_tokens": { request: null, response: null },
 	"post /ai-gateway/v1/responses": { request: null, response: null },
 	"post /ai/analyze-logs": { request: "AnalyzeLogsRequest", response: null },
 	"get /ai/custom-providers": { request: null, response: null },
@@ -9779,6 +9891,7 @@ export const operations: Record<string, Operation> = {
 	"get /api/openapi.json": { request: null, response: null },
 	"post /api/{sid}/envelope/": { request: null, response: null },
 	"post /api/{sid}/store/": { request: null, response: null },
+	"post /app-services/v1/ses/notifications": { request: null, response: null },
 	"get /app-services/v1/track/click/{token}": { request: null, response: null },
 	"get /app-services/v1/track/open/{token}": { request: null, response: null },
 	"get /app-services/v1/{project_id}/blob": { request: null, response: null },
@@ -9858,6 +9971,7 @@ export const operations: Record<string, Operation> = {
 	"post /applications/{id}/redeploy": { request: null, response: "ApplicationDeployResponse" },
 	"post /applications/{id}/refresh-token": { request: null, response: "RefreshTokenResponse" },
 	"post /applications/{id}/reload": { request: null, response: "ApplicationServersResponse" },
+	"post /applications/{id}/save-azure-provider": { request: "SaveAzureProviderRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-bitbucket-provider": { request: "SaveBitbucketProviderRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-build-type": { request: "SaveBuildTypeRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-docker-provider": { request: "SaveDockerProviderRequest", response: "ApplicationResponse" },
@@ -9955,6 +10069,15 @@ export const operations: Record<string, Operation> = {
 	"get /automation/webhooks": { request: null, response: "PaginatedResponse_WebhookResponse" },
 	"post /automation/webhooks": { request: "CreateWebhookRequest", response: "WebhookResponse" },
 	"delete /automation/webhooks/{id}": { request: null, response: null },
+	"post /azure/webhook": { request: null, response: null },
+	"delete /azure/{id}/account": { request: null, response: null },
+	"get /azure/{id}/account": { request: null, response: null },
+	"patch /azure/{id}/account": { request: null, response: null },
+	"post /azure/{id}/account": { request: null, response: null },
+	"get /azure/{id}/branches": { request: null, response: "AzureBranchItem[]" },
+	"get /azure/{id}/file": { request: null, response: null },
+	"get /azure/{id}/projects": { request: null, response: "AzureProjectItem[]" },
+	"get /azure/{id}/repositories": { request: null, response: "AzureRepositoryItem[]" },
 	"get /backups": { request: null, response: "PaginatedResponse_BackupResponse" },
 	"post /backups": { request: "CreateBackupRequest", response: "BackupResponse" },
 	"delete /backups/{id}": { request: null, response: null },
@@ -10328,6 +10451,9 @@ export const operations: Record<string, Operation> = {
 	"get /edge/gate-return": { request: null, response: null },
 	"get /edge/gate-sign-out": { request: null, response: null },
 	"get /edge/signatures": { request: null, response: "SignaturesResponse" },
+	"get /email-suppressions": { request: null, response: "SuppressionsResponse" },
+	"post /email-suppressions": { request: "AddSuppressionBody", response: "SuppressionResponse" },
+	"delete /email-suppressions/{id}": { request: null, response: null },
 	"get /environments/search": { request: null, response: "EnvironmentResponse[]" },
 	"delete /environments/{id}": { request: null, response: null },
 	"patch /environments/{id}": { request: "UpdateEnvironmentRequest", response: "EnvironmentResponse" },

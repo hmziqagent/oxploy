@@ -2,7 +2,7 @@
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { HardDriveDownload, Plus } from "lucide-svelte";
-	import { organizationsApi, serverSettingsApi, serversApi, sshKeysApi, type Server, type SshKey } from "$lib/api/client";
+	import { serverSettingsApi, serversApi, sshKeysApi, type Server, type SshKey } from "$lib/api/client";
 	import TerminalComponent from "$lib/components/Terminal.svelte";
 	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
 	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
@@ -24,8 +24,7 @@
 	const LOCAL = "local";
 	const servers = useQuery(() => serversApi.list());
 	const sshKeys = useQuery(() => sshKeysApi.list());
-	const organizations = useQuery(() => organizationsApi.list());
-	const organizationId = $derived(organizations.data?.[0]?.id ?? "default");
+	const organizationId = "default";
 
 	const columns: Column<Server>[] = [
 		{ label: "Name", value: (row) => row.name },

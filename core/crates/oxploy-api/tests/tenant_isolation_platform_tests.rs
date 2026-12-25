@@ -994,3 +994,154 @@ async fn applying_a_stored_placement_checks_each_server() {
     let uri = format!("/applications/{}/placement/apply", t.a.application);
     refused(&t.state, "POST", &uri, &t.a.token, Some(json!({}))).await;
 }
+
+async fn conflict(t: &Tenants, method: &str, uri: &str, body: Value) {
+    let text = body.to_string();
+    let (status, value) = call(&t.state, method, uri, Some(&t.a.token), Some(&text)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}: {value}");
+}
+
+#[tokio::test]
+async fn a_host_name_belongs_to_the_organization_that_uses_it() {
+    if skip_without_database().await {
+        return;
+    }
+    let t = tenants().await;
+    oxploy_infra::db::entities::web_server_settings::ActiveModel {
+        id: Set("default".to_owned()),
+        host: Set(Some("panel.example.com".to_owned())),
+        ..Default::default()
+    }
+    .insert(&t.state.db)
+    .await
+    .unwrap();
+    let app = |estate: &common::tenants::Estate, host: &str| json!({"host": host, "application_id": estate.application, "port": 80});
+    ok(&t.state, "POST", "/domains", &t.b.token, Some(app(&t.b, "shop.example.com"))).await;
+    conflict(&t, "POST", "/domains", app(&t.a, "shop.example.com")).await;
+    conflict(&t, "POST", "/domains", app(&t.a, "SHOP.example.com")).await;
+    conflict(&t, "POST", "/domains", app(&t.a, "panel.example.com")).await;
+
+    let own =
+        ok(&t.state, "POST", "/domains", &t.a.token, Some(app(&t.a, "own.example.com"))).await;
+    let uri = format!("/domains/{}", text(&own, "id"));
+    conflict(&t, "PATCH", &uri, json!({"host": "shop.example.com"})).await;
+    let mut second = app(&t.a, "own.example.com");
+    second["path"] = json!("/api");
+    ok(&t.state, "POST", "/domains", &t.a.token, Some(second)).await;
+
+    let pages = format!("/projects/{}/observability/status-pages", t.a.project);
+    let page =
+        |host: &str| json!({"slug": "alpha", "title": "a", "published": true, "domain": host});
+    conflict(&t, "POST", &pages, page("shop.example.com")).await;
+    conflict(&t, "POST", &pages, page("panel.example.com")).await;
+    let page = ok(&t.state, "POST", &pages, &t.a.token, Some(page("status.example.com"))).await;
+    let uri = format!("{pages}/{}", text(&page, "id"));
+    conflict(&t, "PATCH", &uri, json!({"domain": "shop.example.com"})).await;
+    let theirs =
+        json!({"host": "status.example.com", "application_id": t.b.application, "port": 80});
+    let (status, value) =
+        call(&t.state, "POST", "/domains", Some(&t.b.token), Some(&theirs.to_string())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+}
+
+#[tokio::test]
+async fn a_backup_of_the_instance_is_not_imported_into_a_database() {
+    if skip_without_database().await {
+        return;
+    }
+    let t = tenants().await;
+    let mut row: oxploy_infra::db::entities::backup::ActiveModel =
+        oxploy_infra::db::entities::backup::Entity::find_by_id(t.a.backup.clone())
+            .one(&t.state.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+    row.database_type = Set(oxploy_infra::db::entities::enums::DatabaseType::WebServer);
+    let row = row.update(&t.state.db).await.unwrap();
+    let folder = oxploy_jobs::backup::app_folder(&row.app_name, &row.prefix);
+    let import = json!({"destination_id": t.a.destination, "s3_key": format!("{folder}dump.sql")});
+    let uri = format!("/postgres/{}/import", t.a.postgres);
+    let (status, value) =
+        call(&t.state, "POST", &uri, Some(&t.a.token), Some(&import.to_string())).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+    assert!(value.to_string().contains("not a database dump"), "{value}");
+}
+
+#[tokio::test]
+async fn cloud_accounts_and_scripts_stay_in_their_organization() {
+    use oxploy_infra::db::entities::{cloud_init_script, cloud_provider_token};
+    if skip_without_database().await {
+        return;
+    }
+    let t = tenants().await;
+    cloud_provider_token::ActiveModel {
+        cloud_provider_token_id: Set("alpha-cloud".to_owned()),
+        name: Set("alpha".to_owned()),
+        provider: Set("hetzner".to_owned()),
+        token: Set("sealed".to_owned()),
+        organization_id: Set(t.a.org.clone()),
+        created_at: Set(String::new()),
+        validated_at: Set(None),
+    }
+    .insert(&t.state.db)
+    .await
+    .unwrap();
+    cloud_init_script::ActiveModel {
+        cloud_init_script_id: Set("alpha-script".to_owned()),
+        organization_id: Set(t.a.org.clone()),
+        name: Set("alpha".to_owned()),
+        script: Set("sealed".to_owned()),
+        created_at: Set(String::new()),
+    }
+    .insert(&t.state.db)
+    .await
+    .unwrap();
+
+    let token = "/cloud-providers/tokens/alpha-cloud";
+    let script = "/cloud-init-scripts/alpha-script";
+    for uri in [token, script] {
+        for (method, body) in
+            [("GET", None), ("PATCH", Some(json!({"name": "taken"}))), ("DELETE", None)]
+        {
+            let body = body.map(|value| value.to_string());
+            let (status, value) =
+                call(&t.state, method, uri, Some(&t.b.token), body.as_deref()).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {value}");
+        }
+    }
+    for part in ["validate", "regions", "sizes", "images", "ssh-keys"] {
+        let method = if part == "validate" { "POST" } else { "GET" };
+        refused(&t.state, method, &format!("{token}/{part}"), &t.b.token, None).await;
+    }
+    for uri in ["/cloud-providers/tokens", "/cloud-init-scripts"] {
+        let theirs = ok(&t.state, "GET", uri, &t.b.token, None).await.to_string();
+        assert!(!theirs.contains("alpha"), "{uri}: {theirs}");
+        let own = ok(&t.state, "GET", uri, &t.a.token, None).await.to_string();
+        assert!(own.contains("alpha"), "{uri}: {own}");
+    }
+    let order = json!({
+        "token_id": "alpha-cloud", "name": "web", "region": "r", "size": "s", "image": "i",
+        "ssh_key_id": "k", "organization_id": "default",
+    });
+    refused(&t.state, "POST", "/cloud-providers/servers", &t.b.token, Some(order)).await;
+}
+
+#[tokio::test]
+async fn the_placeholder_organization_of_the_admin_pages_is_the_callers_own() {
+    if skip_without_database().await {
+        return;
+    }
+    let t = tenants().await;
+    let tag = json!({"name": "live", "organization_id": "default"});
+    let tag = ok(&t.state, "POST", "/tags", &t.b.token, Some(tag)).await;
+    assert_eq!(text(&tag, "organization_id"), t.b.org);
+    let store = json!({
+        "name": "s3", "access_key": "k", "secret_access_key": "s", "bucket": "b", "region": "r",
+        "endpoint": "https://s3.example.com", "organization_id": "default",
+    });
+    let store = ok(&t.state, "POST", "/destinations", &t.b.token, Some(store)).await;
+    assert_eq!(text(&store, "organization_id"), t.b.org);
+    let elsewhere = json!({"name": "live", "organization_id": t.a.org});
+    refused(&t.state, "POST", "/tags", &t.b.token, Some(elsewhere)).await;
+}

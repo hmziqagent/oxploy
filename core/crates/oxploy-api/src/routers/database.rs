@@ -1406,7 +1406,7 @@ async fn require_visible_key(
     destination_id: &str,
     s3_key: &str,
 ) -> Result<(), ApiError> {
-    if auth.is_platform_admin() || crate::tenancy::is_unrestricted(auth) {
+    if crate::tenancy::is_operator(auth, &state.db).await? {
         return Ok(());
     }
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -1415,6 +1415,16 @@ async fn require_visible_key(
         .filter(oxploy_infra::db::entities::backup::Column::DestinationId.eq(destination_id))
         .all(&state.db)
         .await?;
+    let of_the_instance = rows.iter().any(|row| {
+        row.database_type == oxploy_infra::db::entities::enums::DatabaseType::WebServer
+            && super::backup::confined_key(row, s3_key.to_owned()).is_ok()
+    });
+    if of_the_instance {
+        return Err(ApiError::NotFound(format!("the object {s3_key} is not a database dump")));
+    }
+    if crate::tenancy::is_unrestricted(auth) {
+        return Ok(());
+    }
     let named = rows.iter().any(|row| {
         super::ownership::backup_owner(row).visible(auth, &visible)
             && super::backup::confined_key(row, s3_key.to_owned()).is_ok()
