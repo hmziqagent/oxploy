@@ -3068,7 +3068,7 @@ mod schedule_tests {
         let record = schedule(&db).await;
         let (_, job) = queued(&db, &record, Actor::System).await;
         let id = &record.backup_id;
-        let legacy = "app/postgres/20240101T000000.dump";
+        let legacy = "backups/app/postgres/20240101T000000.dump";
         let old = backup_key("app", "", "postgres", id, "sales", "20250101T000000");
         let new = backup_key("app", "", "postgres", id, "sales", "20260101T000000");
         let other = backup_key("app", "", "postgres", "another", "hr", "20270101T000000");
