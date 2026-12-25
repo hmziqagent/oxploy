@@ -219,7 +219,8 @@ pub async fn update(
             "OXPLOY_DATA_KEY is not set, so a secret cannot be stored sealed".to_owned(),
         ));
     }
-    let change = InstanceVariableChange { name, value: body.value, is_secret: body.secret };
+    let value = body.value.filter(|value| value != SECRET_MASK);
+    let change = InstanceVariableChange { name, value, is_secret: body.secret };
     let record = instance_variable::change(&state.db, key(&state), &id, &change)
         .await
         .map_err(unreadable)?;

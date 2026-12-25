@@ -259,6 +259,48 @@ fn validate_domain_shape(
     Ok(())
 }
 
+fn domain_owner(row: &domain::Model) -> super::ownership::Owner {
+    use super::ownership::Owner;
+    row.application_id
+        .as_ref()
+        .or(row.compose_id.as_ref())
+        .map_or(Owner::Platform, |id| Owner::Service(id.clone()))
+}
+
+async fn domain_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<domain::Model, ApiError> {
+    let label = format!("domain {id}");
+    let mut row = oxploy_infra::db::services::infra::find_domain_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("{label} not found")))?;
+    if row.application_id.is_none()
+        && row.compose_id.is_none()
+        && let Some(preview) = row.preview_deployment_id.clone()
+    {
+        row.application_id =
+            oxploy_infra::db::services::infra::find_preview_deployment_by_id(db, &preview)
+                .await?
+                .map(|preview| preview.application_id);
+    }
+    domain_owner(&row).require(auth, db, action, &label).await?;
+    Ok(row)
+}
+
+async fn require_own_certificate(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<(), ApiError> {
+    if let Some(row) = oxploy_infra::db::services::infra::find_certificate_by_id(db, id).await? {
+        auth.require_org_match(&row.organization_id, &format!("certificate {id}"))?;
+    }
+    Ok(())
+}
+
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -276,6 +318,11 @@ pub async fn list_domains(
 ) -> Result<Json<PaginatedResponse<DomainResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Domain)?;
     let params = query.pagination();
+    if let Some(app_id) = query.application_id.as_deref() {
+        super::ownership::application(&auth, &state.db, app_id, Action::Read).await?;
+    } else if let Some(compose_id) = query.compose_id.as_deref() {
+        super::ownership::compose(&auth, &state.db, compose_id, Action::Read).await?;
+    }
     if let Some(app_id) = query.application_id {
         let domains =
             oxploy_infra::db::services::infra::find_domains_by_application(&state.db, &app_id)
@@ -292,6 +339,19 @@ pub async fn list_domains(
         let total = items.len();
         Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
     } else {
+        let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+        if !visible.unrestricted() {
+            use sea_orm::EntityTrait as _;
+            let mine: Vec<DomainResponse> = oxploy_infra::db::entities::domain::Entity::find()
+                .all(&state.db)
+                .await?
+                .into_iter()
+                .filter(|row| domain_owner(row).visible(&auth, &visible))
+                .map(DomainResponse::from)
+                .collect();
+            let total = mine.len();
+            return Ok(Json(PaginatedResponse::from_slice(mine, &params, total)));
+        }
         let result = oxploy_infra::db::services::infra::paginate::<
             oxploy_infra::db::entities::domain::Entity,
         >(&state.db, params.page as u64, params.limit())
@@ -318,9 +378,7 @@ pub async fn get_domain(
     Path(id): Path<String>,
 ) -> Result<Json<DomainResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Domain)?;
-    let dom = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+    let dom = domain_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(DomainResponse::from(dom)))
 }
 
@@ -340,9 +398,7 @@ pub async fn delete_domain(
     Path(id): Path<String>,
 ) -> Result<Json<DeleteDomainResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Domain)?;
-    let dom = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+    let dom = domain_for(&auth, &state.db, &id, Action::Delete).await?;
 
     oxploy_infra::db::services::infra::delete_domain(&state.db, &id).await?;
 
@@ -507,6 +563,26 @@ pub async fn create_domain(
     Json(body): Json<CreateDomainRequest>,
 ) -> Result<Json<DomainResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Domain)?;
+    if let Some(id) = body.application_id.as_deref() {
+        super::ownership::application(&auth, &state.db, id, Action::Create).await?;
+    }
+    if let Some(id) = body.compose_id.as_deref() {
+        super::ownership::compose(&auth, &state.db, id, Action::Create).await?;
+    }
+    if let Some(id) = body.preview_deployment_id.as_deref() {
+        let preview =
+            oxploy_infra::db::services::infra::find_preview_deployment_by_id(&state.db, id)
+                .await?
+                .filter(|preview| {
+                    Some(preview.application_id.as_str()) == body.application_id.as_deref()
+                });
+        if preview.is_none() {
+            return Err(ApiError::NotFound(format!("preview deployment {id} not found")));
+        }
+    }
+    if let Some(id) = named_id(body.certificate_id.as_deref()) {
+        require_own_certificate(&auth, &state.db, id).await?;
+    }
     Ok(Json(create_domain_row(&state, body).await?))
 }
 
@@ -643,9 +719,7 @@ pub async fn toggle_domain(
     Path(id): Path<String>,
 ) -> Result<Json<DomainResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Domain)?;
-    let existing = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+    let existing = domain_for(&auth, &state.db, &id, Action::Update).await?;
 
     // Read before the row is written, so a lookup that fails changes nothing.
     let requires_redeploy = change_needs_redeploy(&existing);
@@ -692,9 +766,7 @@ pub async fn set_primary_domain(
     Path(id): Path<String>,
 ) -> Result<Json<DomainResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Domain)?;
-    let domain = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+    let domain = domain_for(&auth, &state.db, &id, Action::Update).await?;
     let refused = |field: &str, reason: &str| ApiError::Validation {
         fields: std::collections::HashMap::from([(field.to_owned(), vec![reason.to_owned()])]),
     };
@@ -756,9 +828,7 @@ pub async fn unset_primary_domain(
     Path(id): Path<String>,
 ) -> Result<Json<DomainResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Domain)?;
-    let domain = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+    let domain = domain_for(&auth, &state.db, &id, Action::Update).await?;
     if !domain.is_primary {
         return Ok(Json(DomainResponse::from(domain)));
     }
@@ -819,9 +889,11 @@ pub async fn update_domain(
     Json(body): Json<UpdateDomainRequest>,
 ) -> Result<Json<DomainResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Domain)?;
-    let existing = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("domain {id} not found")))?;
+    let existing = domain_for(&auth, &state.db, &id, Action::Update).await?;
+
+    if let Some(id) = named_id(body.certificate_id.as_deref()) {
+        require_own_certificate(&auth, &state.db, id).await?;
+    }
 
     validate_domain_shape(
         body.host.as_deref(),
@@ -1055,6 +1127,10 @@ pub async fn generate_traefik_me_domain_route(
     auth.require_permission(Action::Create, ResourceType::Domain)?;
     if body.app_name.trim().is_empty() {
         return Err(ApiError::BadRequest("appName is required".into()));
+    }
+
+    if let Some(server_id) = body.server_id.as_deref().filter(|id| !id.is_empty()) {
+        super::ownership::server(&auth, &state.db, server_id).await?;
     }
 
     let server_ip = if let Some(server_id) = &body.server_id {

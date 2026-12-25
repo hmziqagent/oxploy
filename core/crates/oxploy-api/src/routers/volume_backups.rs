@@ -95,6 +95,46 @@ impl ListVolumeBackupsQuery {
 }
 
 /// List volume backups, optionally scoped by application/compose.
+async fn volume_backup_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<oxploy_infra::db::entities::volume_backup::Model, ApiError> {
+    let label = format!("volume backup {id}");
+    let row = oxploy_infra::db::services::infra::find_volume_backup_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("{label} not found")))?;
+    super::ownership::volume_backup_owner(&row).require(auth, db, action, &label).await?;
+    Ok(row)
+}
+
+async fn require_service(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    service_id: Option<&str>,
+    app_name: &str,
+) -> Result<(), ApiError> {
+    let Some(id) = service_id.filter(|id| !id.is_empty()) else {
+        return if super::ownership::instance_wide(auth) {
+            Ok(())
+        } else {
+            Err(ApiError::BadRequest("application_id is required".to_owned()))
+        };
+    };
+    super::ownership::any_service(auth, db, id, Action::Create).await?;
+    let own_name = match oxploy_infra::db::services::core::find_application_by_id(db, id).await? {
+        Some(app) => Some(app.app_name),
+        None => oxploy_infra::db::services::core::find_compose_by_id(db, id)
+            .await?
+            .map(|compose| compose.app_name),
+    };
+    if own_name.is_some_and(|own| own != app_name) {
+        return Err(ApiError::BadRequest("app_name is the app_name of the service".to_owned()));
+    }
+    Ok(())
+}
+
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -113,6 +153,10 @@ pub async fn list_volume_backups(
     use oxploy_infra::db::entities::volume_backup;
     auth.require_permission(Action::Read, ResourceType::VolumeBackup)?;
     let params = query.pagination();
+    if let Some(id) = query.application_id.as_deref().or(query.compose_id.as_deref()) {
+        super::ownership::any_service(&auth, &state.db, id, Action::Read).await?;
+    }
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
     let rows = if let Some(app_id) = query.application_id {
         volume_backup::Entity::find()
             .filter(volume_backup::Column::ApplicationId.eq(app_id))
@@ -123,6 +167,13 @@ pub async fn list_volume_backups(
             .filter(volume_backup::Column::ComposeId.eq(compose_id))
             .all(&state.db)
             .await?
+    } else if !visible.unrestricted() {
+        volume_backup::Entity::find()
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .filter(|row| super::ownership::volume_backup_owner(row).visible(&auth, &visible))
+            .collect()
     } else {
         oxploy_infra::db::services::infra::paginate::<volume_backup::Entity>(
             &state.db,
@@ -208,6 +259,8 @@ pub async fn create_volume_backup(
     if let Err(msg) = oxploy_jobs::scheduler::validate_cron_expression(&body.cron_expression) {
         return Err(ApiError::BadRequest(msg));
     }
+    require_service(&auth, &state.db, body.application_id.as_deref(), &body.app_name).await?;
+    super::ownership::destination(&auth, &state.db, &body.destination_id).await?;
     let replica_destination_id =
         match body.replica_destination_id.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
             Some(replica_id) => {
@@ -216,11 +269,7 @@ pub async fn create_volume_backup(
                         "replica_destination_id must differ from destination_id".to_owned(),
                     ));
                 }
-                oxploy_infra::db::services::infra::find_destination_by_id(&state.db, replica_id)
-                    .await?
-                    .ok_or_else(|| {
-                        ApiError::NotFound(format!("replica destination {replica_id} not found"))
-                    })?;
+                super::ownership::destination(&auth, &state.db, replica_id).await?;
                 Some(replica_id.to_owned())
             }
             None => None,
@@ -268,9 +317,7 @@ pub async fn get_volume_backup(
     Path(id): Path<String>,
 ) -> Result<Json<VolumeBackupResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::VolumeBackup)?;
-    let item = oxploy_infra::db::services::infra::find_volume_backup_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
+    let item = volume_backup_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(VolumeBackupResponse::from(item)))
 }
 
@@ -336,9 +383,12 @@ pub async fn update_volume_backup(
 ) -> Result<Json<VolumeBackupResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::VolumeBackup)?;
     body.validate()?;
-    let existing = oxploy_infra::db::services::infra::find_volume_backup_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
+    let existing = volume_backup_for(&auth, &state.db, &id, Action::Update).await?;
+
+    if let Some(app_name) = body.app_name.as_deref() {
+        let service = existing.application_id.as_deref().or(existing.compose_id.as_deref());
+        require_service(&auth, &state.db, service, app_name).await?;
+    }
 
     let effective_primary = body
         .destination_id
@@ -347,9 +397,7 @@ pub async fn update_volume_backup(
         .unwrap_or(existing.destination_id.as_str())
         .to_owned();
     if let Some(dest_id) = body.destination_id.as_deref().filter(|d| !d.is_empty()) {
-        oxploy_infra::db::services::infra::find_destination_by_id(&state.db, dest_id)
-            .await?
-            .ok_or_else(|| ApiError::NotFound(format!("destination {dest_id} not found")))?;
+        super::ownership::destination(&auth, &state.db, dest_id).await?;
     }
     let updated_replica = if let Some(raw) = body.replica_destination_id.as_deref() {
         let trimmed = raw.trim();
@@ -361,11 +409,7 @@ pub async fn update_volume_backup(
                     "replica_destination_id must differ from destination_id".to_owned(),
                 ));
             }
-            oxploy_infra::db::services::infra::find_destination_by_id(&state.db, trimmed)
-                .await?
-                .ok_or_else(|| {
-                    ApiError::NotFound(format!("replica destination {trimmed} not found"))
-                })?;
+            super::ownership::destination(&auth, &state.db, trimmed).await?;
             Some(Some(trimmed.to_owned()))
         }
     } else {
@@ -487,9 +531,7 @@ pub async fn run_volume_backup_manually(
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<RunVolumeBackupResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::VolumeBackup)?;
-    let backup = oxploy_infra::db::services::infra::find_volume_backup_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
+    let backup = volume_backup_for(&auth, &state.db, &id, Action::Execute).await?;
     check_volume_name(&backup.volume_name)?;
     let queued = oxploy_jobs::backup::queue_volume_backup(
         &state.db,
@@ -572,14 +614,27 @@ pub async fn restore_volume_backup_with_logs(
     Json(body): Json<RestoreVolumeBackupWithLogsRequest>,
 ) -> Result<(StatusCode, Json<RestoreVolumeBackupWithLogsResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::VolumeBackup)?;
-    let backup = oxploy_infra::db::services::infra::find_volume_backup_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("volume_backup {id} not found")))?;
+    let backup = volume_backup_for(&auth, &state.db, &id, Action::Execute).await?;
     check_volume_name(&backup.volume_name)?;
     let server_id =
         oxploy_jobs::backup::volume_backup_server(&state.db, &backup).await.map_err(job_error)?;
     let s3_key = match body.backup_file.filter(|key| !key.is_empty()) {
-        Some(key) => key,
+        Some(key) => {
+            let folder = oxploy_jobs::backup::volume_archive_folder(
+                &backup.app_name,
+                &backup.prefix,
+                &backup.volume_name,
+            );
+            if !key.starts_with(&folder)
+                || key.ends_with('/')
+                || key.split('/').any(|part| part == "..")
+            {
+                return Err(ApiError::BadRequest(format!(
+                    "backup_file must name an archive of this volume, under {folder}"
+                )));
+            }
+            key
+        }
         None => newest_archive(&state, &backup).await?,
     };
 
@@ -742,6 +797,7 @@ pub async fn delete_volume_backup(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::VolumeBackup)?;
+    volume_backup_for(&auth, &state.db, &id, Action::Delete).await?;
     let res = oxploy_infra::db::services::infra::delete_volume_backup(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("volume backup {id} not found")));

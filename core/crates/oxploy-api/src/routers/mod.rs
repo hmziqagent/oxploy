@@ -82,6 +82,7 @@ pub mod observability;
 pub mod observability_ingest;
 pub mod organization;
 pub mod overview;
+pub(crate) mod ownership;
 pub mod panel_domain;
 pub mod passkey;
 pub mod patch;

@@ -84,7 +84,9 @@ fn action_of(method: &Method, segments: &[&str]) -> Action {
             "detect-preset" | "validate" | "evaluate" => Action::Read,
             "deploy" | "stop" | "start" | "pause" | "unpause" | "redeploy" | "reload"
             | "restart" | "run" | "cancel-deployment" | "clean-queues" | "kill-build"
-            | "mark-running" | "upload" | "wake" | "tick" | "preview-deploy" => Action::Execute,
+            | "mark-running" | "upload" | "wake" | "tick" | "preview-deploy" | "previews" | "kill" => {
+                Action::Execute
+            }
             _ => Action::Update,
         },
         _ => Action::Update,

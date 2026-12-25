@@ -1203,6 +1203,31 @@ fn traefik_env_file_path(data_dir: &str) -> std::path::PathBuf {
     std::path::Path::new(data_dir).join("traefik").join("traefik.env")
 }
 
+fn keep_masked_traefik_env(
+    env_file: &std::path::Path,
+    env: &mut HashMap<String, String>,
+) -> Result<(), ApiError> {
+    let stored = if env_file.exists() {
+        crate::routers::proxy_sync::read_env_file_lines(env_file)
+    } else {
+        Vec::new()
+    };
+    for (key, value) in env {
+        if value != oxploy_domain::permissions::SECRET_MASK {
+            continue;
+        }
+        let kept =
+            stored.iter().filter_map(|line| line.split_once('=')).find(|(name, _)| name == key);
+        let Some((_, kept)) = kept else {
+            return Err(ApiError::BadRequest(format!(
+                "no stored value of '{key}' to keep: send the value itself"
+            )));
+        };
+        kept.clone_into(value);
+    }
+    Ok(())
+}
+
 /// Write the Traefik environment variables.
 ///
 /// Persists the entries to `{data_dir}/traefik/traefik.env` (0600, atomic
@@ -1229,11 +1254,13 @@ pub async fn write_traefik_env(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
 
-    let mut keys: Vec<&String> = body.env.keys().collect();
+    let mut env = body.env;
+    keep_masked_traefik_env(&traefik_env_file_path(&state.config.data_dir), &mut env)?;
+    let mut keys: Vec<&String> = env.keys().collect();
     keys.sort();
     let mut file_body = String::new();
     for key in keys {
-        let value = &body.env[key];
+        let value = &env[key];
         // Never quoted/interpolated — one KEY=VALUE per line; reject anything
         // that could escape the line format instead of silently dropping it.
         if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || key.is_empty() {
