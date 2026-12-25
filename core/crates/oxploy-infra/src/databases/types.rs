@@ -1616,7 +1616,6 @@ impl Engine {
                 | Self::Redis
                 | Self::Keydb
                 | Self::Dragonfly
-                | Self::Clickhouse
                 | Self::Valkey
                 | Self::Postgis
                 | Self::Timescaledb
@@ -1699,10 +1698,10 @@ impl Engine {
                     r#"bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n" >&3 && head -n 1 <&3 | grep -q " 200 "'"#
                         .to_owned(),
                 ),
-                Self::Clickhouse => shell(format!(
-                    "clickhouse-client --user \"$CLICKHOUSE_USER\" --password {} --query 'SELECT 1' >/dev/null 2>&1",
-                    quoted("CLICKHOUSE_PASSWORD")
-                )),
+                // why: clickhouse/clickhouse-server:latest has no shell; its client reads the user and password from the environment and /etc/clickhouse-client.
+                Self::Clickhouse => ["CMD", "/usr/bin/clickhouse", "client", "--query", "SELECT 1"]
+                    .map(str::to_owned)
+                    .to_vec(),
                 // CQL over the network address: ScyllaDB listens on its container address
                 // alone, and Cassandra's native port answers there too. The probe reads the
                 // password the deploy wrote, and the image's first password until then.
@@ -2130,6 +2129,17 @@ mod tests {
         // A CQL literal doubles a quote and leaves a backslash as it is.
         assert_eq!(cql_literal("a'b"), "'a''b'");
         assert_eq!(cql_literal("a\\b"), "'a\\b'");
+    }
+
+    #[test]
+    fn clickhouse_is_probed_without_a_shell_or_a_password_on_the_command_line() {
+        for tls in [false, true] {
+            assert_eq!(
+                Engine::Clickhouse.health_check(tls).test,
+                ["CMD", "/usr/bin/clickhouse", "client", "--query", "SELECT 1"]
+            );
+        }
+        assert!(!Engine::Clickhouse.probe_reads_password());
     }
 
     #[test]
