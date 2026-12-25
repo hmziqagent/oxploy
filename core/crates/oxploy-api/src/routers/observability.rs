@@ -2120,6 +2120,7 @@ async fn refuse_taken_host(
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/observability/status-pages", operation_id = "observability_create_status_page", tag = "observability", params(("id" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Create a public status page.
 pub async fn create_status_page(
     auth: AuthUser,
     State(state): State<AppState>,
