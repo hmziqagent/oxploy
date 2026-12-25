@@ -213,6 +213,8 @@ export interface components {
 			"container"?: components["schemas"]["AgentContainer"] | null;
 			/** Seconds between two readings of the agent. */
 			"interval_secs": number;
+			/** Why the agent's last batch did not reach the panel or was refused, as its log says; `None` once the panel takes batches again. */
+			"last_error"?: string | null;
 			/** When the agent last pushed a batch the panel took, in seconds since the epoch. */
 			"last_push_at"?: number | null;
 			/** What a request did. */
@@ -468,7 +470,13 @@ export interface components {
 		};
 		"ApplicationLogsResponse": {
 			"containerId"?: string | null;
+			/** The time of the oldest line read, as RFC 3339. */
+			"first_timestamp"?: string | null;
+			/** The time of the newest line read, as RFC 3339. */
+			"last_timestamp"?: string | null;
 			"logs": string;
+			/** Whether the range holds older lines than the ones returned. */
+			"truncated": boolean;
 		};
 		"ApplicationResponse": {
 			/** A prefix put on the path of every request before it reaches the app. */
@@ -1399,8 +1407,14 @@ export interface components {
 		};
 		"ComposeLogsResponse": {
 			"containerId"?: string | null;
+			/** The time of the oldest line read, as RFC 3339. */
+			"first_timestamp"?: string | null;
+			/** The time of the newest line read, as RFC 3339. */
+			"last_timestamp"?: string | null;
 			"logs": string;
 			"service"?: string | null;
+			/** Whether the range holds older lines than the ones returned. */
+			"truncated": boolean;
 		};
 		"ComposePolicyResponse": {
 			"project_id": string;
@@ -8686,6 +8700,7 @@ export interface components {
 			"isolated_deployments_volume"?: string | null;
 		};
 		"UpdateLogCleanupRequest": {
+			/** When the access log of this host is emptied, after traffic analytics read it. Empty turns the cleanup off. */
 			"cron_expression": string;
 		};
 		"UpdateMemberPermissionsRequest": {

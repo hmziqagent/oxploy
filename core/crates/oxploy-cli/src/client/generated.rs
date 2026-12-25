@@ -354,6 +354,9 @@ pub mod schemas {
         pub container: Option<AgentContainer>,
         #[doc = "Seconds between two readings of the agent."]
         pub interval_secs: i64,
+        #[doc = "Why the agent's last batch did not reach the panel or was refused, as its log says; `None` once the panel takes batches again."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_error: Option<String>,
         #[doc = "When the agent last pushed a batch the panel took, in seconds since the epoch."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub last_push_at: Option<i64>,
@@ -724,7 +727,15 @@ pub mod schemas {
         #[serde(rename = "containerId")]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub container_id: Option<String>,
+        #[doc = "The time of the oldest line read, as RFC 3339."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub first_timestamp: Option<String>,
+        #[doc = "The time of the newest line read, as RFC 3339."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_timestamp: Option<String>,
         pub logs: String,
+        #[doc = "Whether the range holds older lines than the ones returned."]
+        pub truncated: bool,
     }
 
     #[doc = "Response for application resources."]
@@ -2249,9 +2260,17 @@ pub mod schemas {
         #[serde(rename = "containerId")]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub container_id: Option<String>,
+        #[doc = "The time of the oldest line read, as RFC 3339."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub first_timestamp: Option<String>,
+        #[doc = "The time of the newest line read, as RFC 3339."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_timestamp: Option<String>,
         pub logs: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub service: Option<String>,
+        #[doc = "Whether the range holds older lines than the ones returned."]
+        pub truncated: bool,
     }
 
     #[doc = "The policy as the API gives it."]
@@ -13477,6 +13496,7 @@ pub mod schemas {
     #[doc = "Request body for updating the log cleanup cron schedule."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct UpdateLogCleanupRequest {
+        #[doc = "When the access log of this host is emptied, after traffic analytics read it. Empty turns the cleanup off."]
         pub cron_expression: String,
     }
 
@@ -17221,8 +17241,12 @@ pub mod operations {
     pub struct GetApplicationsByIdLogsQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
     }
@@ -22144,9 +22168,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -24518,6 +24545,15 @@ pub mod operations {
         #[doc = "Service name as Docker knows it (the key in the deployed compose file): only that service's logs are read (CMP-015)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub service: Option<String>,
+        #[doc = "How many lines at most, the newest of the range; 100 when not given."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub tail: Option<i64>,
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
     }
 
     #[doc = "`GET /compose/{id}/logs` Read logs for a compose service."]
@@ -27292,6 +27328,9 @@ pub mod operations {
         #[doc = "Maximum number of events returned (default 100, capped at 500)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub limit: Option<i64>,
+        #[doc = "Leave out the events of health checks (`exec_*` and `health_status`) before the limit is applied (default true)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub hide_health_checks: Option<bool>,
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -28739,9 +28778,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -32053,9 +32095,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -33265,9 +33310,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -34581,9 +34629,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -35965,9 +36016,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -37599,9 +37653,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -42436,9 +42493,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -43672,9 +43732,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -48086,9 +48149,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -49633,9 +49699,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -54120,9 +54189,12 @@ pub mod operations {
     /// The query of `PostSettingsCleanAll`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostSettingsCleanAllQuery {
-        #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
+        #[doc = "Target server ID (absent, empty or `local` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
+        #[doc = "Has to be `true`: volumes that no container uses are deleted with their data."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
     }
 
     #[doc = "`POST /settings/clean-all` Run all cleanup operations."]
@@ -54193,9 +54265,12 @@ pub mod operations {
     /// The query of `PostSettingsCleanDockerPrune`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostSettingsCleanDockerPruneQuery {
-        #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
+        #[doc = "Target server ID (absent, empty or `local` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
+        #[doc = "Has to be `true`: volumes that no container uses are deleted with their data."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
     }
 
     #[doc = "`POST /settings/clean-docker-prune` Full Docker system prune."]
@@ -54317,9 +54392,12 @@ pub mod operations {
     /// The query of `PostSettingsCleanUnusedVolumes`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostSettingsCleanUnusedVolumesQuery {
-        #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
+        #[doc = "Target server ID (absent, empty or `local` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
+        #[doc = "Has to be `true`: volumes that no container uses are deleted with their data."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
     }
 
     #[doc = "`POST /settings/clean-unused-volumes` Remove unused Docker volumes."]
@@ -56389,9 +56467,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -59743,9 +59824,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -61558,9 +61642,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
