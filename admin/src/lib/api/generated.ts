@@ -722,7 +722,9 @@ export interface components {
 			"updated_at": string;
 		};
 		"BackupCodesRequest": {
-			"password": string;
+			/** Current TOTP code, for an account without a password. */
+			"code"?: string | null;
+			"password"?: string | null;
 		};
 		"BackupExecutionResponse": {
 			"backup_id": string;
@@ -1149,8 +1151,8 @@ export interface components {
 		"Challenge2faRequest": {
 			/** TOTP code or recovery code. */
 			"code": string;
-			/** User email (identifies which user to verify). */
-			"email": string;
+			/** User email. The sign-in the code completes is named by the cookie the first factor set; when given, the email has to be that user's. */
+			"email"?: string | null;
 		};
 		"ChangeResponse": components["schemas"]["TelemetryProviderResponse"] & ({ "reapplied": boolean; "warning"?: string | null });
 		"ChangeStatusRequest": {
@@ -2906,8 +2908,10 @@ export interface components {
 			"updated_at": string;
 		};
 		"Disable2faRequest": {
-			/** User password for verification. */
-			"password": string;
+			/** Current TOTP code, for an account without a password. */
+			"code"?: string | null;
+			/** User password for verification; an account without one leaves it out. */
+			"password"?: string | null;
 		};
 		"DisableMeshRequest": {
 			/** Has to be true: every mesh config is removed from every server. */
@@ -3300,8 +3304,10 @@ export interface components {
 			"s3_key"?: string | null;
 		};
 		"Enroll2faRequest": {
-			/** User password for verification. */
-			"password": string;
+			/** Current TOTP code, for an account without a password that already has a second factor. */
+			"code"?: string | null;
+			/** User password for verification; an account without one leaves it out. */
+			"password"?: string | null;
 		};
 		"Enroll2faResponse": {
 			/** QR code SVG as base64. */
@@ -4439,6 +4445,8 @@ export interface components {
 		"LoginResponse": {
 			/** Whether the user must change their password before accessing other endpoints (IAM-027). */
 			"force_password_reset"?: boolean;
+			/** Whether a second factor has to be enrolled before anything else. */
+			"mfa_enrollment_required"?: boolean;
 			/** Whether 2FA is required. */
 			"mfa_required": boolean;
 		};
@@ -4609,6 +4617,15 @@ export interface components {
 			"id": string;
 			/** Associated user ID. */
 			"user_id": string;
+		};
+		"MfaRequirement": "off" | "admins" | "everyone";
+		"MfaSettingsRequest": {
+			/** Who has to hold a second factor. Who has to use a second factor. */
+			"requirement": components["schemas"]["MfaRequirement"];
+		};
+		"MfaSettingsResponse": {
+			/** Who has to use a second factor. */
+			"requirement": components["schemas"]["MfaRequirement"];
 		};
 		"MongoRunResponse": {
 			"access": string;
@@ -5676,7 +5693,7 @@ export interface components {
 		};
 		"PaginatedResponse_UserResponse": {
 			/** The items on this page. */
-			"data": ({ "avatar_url"?: string | null; "created_at": string; "email": string; "first_name"?: string | null; "force_password_reset": boolean; "id": string; "is_admin": boolean; "is_impersonated"?: boolean; "last_name"?: string | null; "two_factor_enabled": boolean })[];
+			"data": ({ "avatar_url"?: string | null; "created_at": string; "email": string; "first_name"?: string | null; "force_password_reset": boolean; "id": string; "is_admin": boolean; "is_impersonated"?: boolean; "last_name"?: string | null; "mfa_enrollment_required"?: boolean; "two_factor_enabled": boolean })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -7556,6 +7573,13 @@ export interface components {
 			/** Whether `root` may log in. */
 			"permit_root_login": components["schemas"]["PermitRootLogin"];
 		};
+		"SsoIdentityResponse": {
+			"created_at": string;
+			/** Id of the link, to unlink it with. */
+			"id": string;
+			/** Which provider, as `oidc:<slug>`, `saml:<slug>` or a social provider. */
+			"provider": string;
+		};
 		"SsoOidcConfig": {
 			/** Authorization endpoint URL. */
 			"authorization_url": string;
@@ -9240,6 +9264,8 @@ export interface components {
 			/** True only on the `/user/me` payload of an impersonation session (DIV-23) — drives the "viewing as" banner in the admin SPA. */
 			"is_impersonated"?: boolean;
 			"last_name"?: string | null;
+			/** True only on the `/users/me` payload of a user who has to enrol a second factor before anything else. */
+			"mfa_enrollment_required"?: boolean;
 			"two_factor_enabled": boolean;
 		};
 		"ValidateDomainResponse": {
@@ -9644,6 +9670,9 @@ export const operations: Record<string, Operation> = {
 	"post /admin/users/{id}/ban": { request: "BanUserRequest", response: null },
 	"post /admin/users/{id}/force-password-reset": { request: null, response: null },
 	"post /admin/users/{id}/impersonate": { request: null, response: null },
+	"post /admin/users/{id}/sign-out": { request: null, response: null },
+	"get /admin/users/{id}/sso-identities": { request: null, response: "SsoIdentityResponse[]" },
+	"delete /admin/users/{id}/sso-identities/{identity_id}": { request: null, response: null },
 	"post /admin/users/{id}/unban": { request: null, response: null },
 	"get /agent-transport/connect": { request: null, response: null },
 	"post /agent-transport/enroll": { request: "EnrollRequest", response: null },
@@ -11250,6 +11279,8 @@ export const operations: Record<string, Operation> = {
 	"post /settings/log-cleanup": { request: "UpdateLogCleanupRequest", response: null },
 	"get /settings/mcp": { request: null, response: null },
 	"put /settings/mcp": { request: "McpWriteToggleRequest", response: null },
+	"get /settings/mfa": { request: null, response: "MfaSettingsResponse" },
+	"put /settings/mfa": { request: "MfaSettingsRequest", response: "MfaSettingsResponse" },
 	"get /settings/middleware-traefik-config": { request: null, response: null },
 	"post /settings/middleware-traefik-config": { request: null, response: null },
 	"get /settings/oauth": { request: null, response: "OAuthProviderSettingResponse[]" },
