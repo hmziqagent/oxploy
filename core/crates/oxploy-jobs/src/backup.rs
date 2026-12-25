@@ -1260,8 +1260,10 @@ async fn schedule_files(
         (row.database.clone(), row.service_name.clone(), row.service_database_id.clone())
     };
     let shared = rows.iter().find(|row| row.backup_id == backup_id).is_none_or(|mine| {
-        rows.iter()
-            .any(|other| backup_file_folder(other) == folder && target(other) != target(mine))
+        rows.iter().any(|other| {
+            backup_file_folder(other) == folder
+                && (target(other) != target(mine) || other.backup_id < mine.backup_id)
+        })
     });
     Ok(ScheduleFiles { folder, own, shared })
 }

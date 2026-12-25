@@ -2268,17 +2268,34 @@ async fn apply_ssh_key(
     Ok((Some(m.ssh_key_id), true))
 }
 
+async fn backup_named(
+    db: &DatabaseConnection,
+    entry: &ResourceEntry,
+) -> Result<Option<backup::Model>, DbErr> {
+    let mut rows =
+        backup::Entity::find().filter(backup::Column::AppName.eq(entry.name.clone())).all(db).await?;
+    let f = &entry.fields;
+    let found = rows.iter().position(|row| entry.id.as_deref() == Some(&row.backup_id)).or_else(|| {
+        rows.iter().position(|row| {
+            get_str(f, "schedule") == Some(&row.schedule)
+                && get_str(f, "database").unwrap_or("") == row.database
+                && get_str(f, "prefix").unwrap_or("") == row.prefix
+        })
+    });
+    Ok(match found {
+        Some(index) => Some(rows.swap_remove(index)),
+        None if entry.id.is_none() && rows.len() == 1 => rows.pop(),
+        None => None,
+    })
+}
+
 async fn apply_backup(
     db: &DatabaseConnection,
     entry: &ResourceEntry,
     _opts: &ApplyOptions,
 ) -> Result<(Option<String>, bool), ConfigError> {
     let f = &entry.fields;
-    if let Some(m) = backup::Entity::find()
-        .filter(backup::Column::AppName.eq(entry.name.clone()))
-        .one(db)
-        .await?
-    {
+    if let Some(m) = backup_named(db, entry).await? {
         let mut a: backup::ActiveModel = m.clone().into();
         if let Some(v) = get_str(f, "schedule") {
             a.schedule = Set(v.to_owned());
