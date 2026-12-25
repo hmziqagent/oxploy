@@ -74,6 +74,7 @@ pub async fn login(
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    crate::audit::claim(&body.email);
     body.validate()?;
     reject_enforced_sso(&state).await?;
     let user_model =
@@ -624,6 +625,7 @@ pub async fn challenge_2fa(
     let Some(tf) = auth_service::find_two_factor_by_user(&state.db, &user_model.id).await? else {
         return Err(challenge_miss(&body.code));
     };
+    crate::audit::claim(&user_model.email);
     begin_attempt(Secret::Code, &user_model.id)?;
 
     // Try TOTP code. A seed that cannot be opened (wrong data key) counts
@@ -1651,6 +1653,7 @@ async fn send_password_reset_email(
         severity: oxploy_notifications::types::Severity::Info,
         url: Some(reset_url.to_owned()),
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
 
     use oxploy_notifications::channels::NotificationSender;
@@ -1705,6 +1708,7 @@ async fn send_verification_email_helper(
         severity: oxploy_notifications::types::Severity::Info,
         url: Some(verify_url.to_owned()),
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
 
     use oxploy_notifications::channels::NotificationSender;

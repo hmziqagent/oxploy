@@ -207,7 +207,7 @@ impl Visible {
             .await?
             .into_iter()
             .map(|s| s.server_id)
-            .filter(|id| auth.can_access_server(id))
+            .filter(|id| auth.key_limit().is_none() && auth.can_access_server(id))
             .collect();
         Ok(Self { services: Some(services), servers: Some(servers) })
     }
@@ -234,8 +234,9 @@ pub enum Owner {
 }
 
 pub fn instance_wide(auth: &AuthUser) -> bool {
-    auth.is_platform_admin()
-        || (auth.organization_id().is_none() && auth.auth_context().resource_access.is_none())
+    auth.key_limit().is_none()
+        && (auth.is_platform_admin()
+            || (auth.organization_id().is_none() && auth.auth_context().resource_access.is_none()))
 }
 
 impl Owner {

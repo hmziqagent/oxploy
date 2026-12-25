@@ -299,6 +299,7 @@ pub async fn tenancy_guard(State(state): State<AppState>, req: Request, next: Ne
     if let (Some(id), Some(auth)) = (id, auth) {
         let action = action_of(&parts.method, &segments);
         if let Err(error) = check(&auth, &state.db, resource, &id, action).await {
+            crate::audit::deny();
             return error.into_response();
         }
     }

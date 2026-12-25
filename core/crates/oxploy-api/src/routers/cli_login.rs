@@ -312,6 +312,8 @@ async fn collect(
             rate_limit_time_window: None,
             expires_in_days: request.expires_in_days,
             scopes: Some(scopes),
+            project_ids: None,
+            service_ids: None,
         },
     )
     .await?;

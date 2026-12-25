@@ -503,6 +503,7 @@ async fn cmd_disable_enforced_sso(database_url: &str) -> anyhow::Result<()> {
         resource_name: Set(None),
         metadata: Set(None),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        ..Default::default()
     };
     if let Err(e) = entry.insert(&db).await {
         tracing::warn!(error = %e, "could not record audit entry for disable-enforced-sso");
@@ -544,6 +545,7 @@ async fn cmd_clear_api_ip_allowlist(database_url: &str) -> anyhow::Result<()> {
         resource_name: Set(None),
         metadata: Set(Some(format!("cleared={cleared}"))),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        ..Default::default()
     };
     if let Err(e) = entry.insert(&db).await {
         tracing::warn!(error = %e, "could not record audit entry for clear-api-ip-allowlist");
