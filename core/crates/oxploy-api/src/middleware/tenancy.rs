@@ -91,7 +91,7 @@ fn action_of(method: &Method, segments: &[&str]) -> Action {
     }
 }
 
-pub(crate) async fn automation_org(
+pub async fn automation_org(
     db: &DatabaseConnection,
     run: &automation_run::Model,
 ) -> Result<Option<String>, ApiError> {

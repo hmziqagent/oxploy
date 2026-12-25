@@ -18,8 +18,6 @@ use sea_orm::{ColumnTrait, EntityTrait, NotSet, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-/// Default organization ID used when no explicit org is provided.
-
 /// Shared bearer token enabling the public threshold receiver (defer #15).
 /// Fail-closed: while unset/empty, the receiver answers 503. There is
 /// deliberately NO fail-open override (unlike the git-webhook stopgap).

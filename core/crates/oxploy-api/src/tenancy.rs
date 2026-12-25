@@ -11,7 +11,7 @@ fn absent(label: &str) -> ApiError {
     ApiError::NotFound(format!("{label} not found"))
 }
 
-pub(crate) fn sees_org(auth: &AuthUser, organization_id: Option<&str>) -> bool {
+pub fn sees_org(auth: &AuthUser, organization_id: Option<&str>) -> bool {
     match (auth.organization_id(), organization_id) {
         (None, _) => true,
         (Some(caller), Some(owner)) => caller == owner,
@@ -19,7 +19,7 @@ pub(crate) fn sees_org(auth: &AuthUser, organization_id: Option<&str>) -> bool {
     }
 }
 
-pub(crate) fn require_org(
+pub fn require_org(
     auth: &AuthUser,
     organization_id: Option<&str>,
     label: &str,
@@ -27,7 +27,7 @@ pub(crate) fn require_org(
     if sees_org(auth, organization_id) { Ok(()) } else { Err(absent(label)) }
 }
 
-pub(crate) async fn target_org(
+pub async fn target_org(
     auth: &AuthUser,
     db: &DatabaseConnection,
     requested: Option<&str>,
@@ -43,26 +43,20 @@ pub(crate) async fn target_org(
     }
 }
 
-pub(crate) fn is_unrestricted(auth: &AuthUser) -> bool {
+pub fn is_unrestricted(auth: &AuthUser) -> bool {
     auth.auth_context().resource_access.as_ref().is_none_or(|a| {
         a.projects_unrestricted && a.environments_unrestricted && a.services_unrestricted
     })
 }
 
-pub(crate) async fn is_operator(
-    auth: &AuthUser,
-    db: &DatabaseConnection,
-) -> Result<bool, ApiError> {
+pub async fn is_operator(auth: &AuthUser, db: &DatabaseConnection) -> Result<bool, ApiError> {
     if auth.is_platform_admin() {
         return Ok(true);
     }
     Ok(is_unrestricted(auth) && organization::Entity::find().count(db).await? <= 1)
 }
 
-pub(crate) async fn require_operator(
-    auth: &AuthUser,
-    db: &DatabaseConnection,
-) -> Result<(), ApiError> {
+pub async fn require_operator(auth: &AuthUser, db: &DatabaseConnection) -> Result<(), ApiError> {
     if is_operator(auth, db).await? {
         return Ok(());
     }
@@ -71,7 +65,7 @@ pub(crate) async fn require_operator(
     ))
 }
 
-pub(crate) async fn require_project(
+pub async fn require_project(
     auth: &AuthUser,
     db: &DatabaseConnection,
     project_id: &str,
@@ -87,7 +81,7 @@ pub(crate) async fn require_project(
     Ok(row)
 }
 
-pub(crate) async fn require_target_environment(
+pub async fn require_target_environment(
     auth: &AuthUser,
     db: &DatabaseConnection,
     environment_id: &str,
@@ -101,7 +95,7 @@ pub(crate) async fn require_target_environment(
     auth.require_environment_access(environment_id, action)
 }
 
-pub(crate) async fn require_application(
+pub async fn require_application(
     auth: &AuthUser,
     db: &DatabaseConnection,
     application_id: &str,
@@ -121,7 +115,7 @@ pub(crate) async fn require_application(
     .await
 }
 
-pub(crate) async fn require_compose(
+pub async fn require_compose(
     auth: &AuthUser,
     db: &DatabaseConnection,
     compose_id: &str,
@@ -135,7 +129,7 @@ pub(crate) async fn require_compose(
         .await
 }
 
-pub(crate) async fn require_server(
+pub async fn require_server(
     auth: &AuthUser,
     db: &DatabaseConnection,
     server_id: &str,
@@ -151,11 +145,11 @@ pub(crate) async fn require_server(
     Ok(())
 }
 
-pub(crate) fn named_server(server_id: Option<&str>) -> Option<&str> {
+pub fn named_server(server_id: Option<&str>) -> Option<&str> {
     server_id.map(str::trim).filter(|id| !id.is_empty() && *id != "local")
 }
 
-pub(crate) async fn require_named_server(
+pub async fn require_named_server(
     auth: &AuthUser,
     db: &DatabaseConnection,
     server_id: Option<&str>,
@@ -168,7 +162,7 @@ pub(crate) async fn require_named_server(
     Ok(())
 }
 
-pub(crate) async fn require_registry(
+pub async fn require_registry(
     auth: &AuthUser,
     db: &DatabaseConnection,
     registry_id: Option<&str>,
@@ -181,7 +175,7 @@ pub(crate) async fn require_registry(
     Ok(())
 }
 
-pub(crate) async fn require_host(
+pub async fn require_host(
     auth: &AuthUser,
     db: &DatabaseConnection,
     server_id: Option<&str>,
@@ -198,7 +192,7 @@ pub(crate) async fn require_host(
     ))
 }
 
-pub(crate) async fn require_deployment(
+pub async fn require_deployment(
     auth: &AuthUser,
     db: &DatabaseConnection,
     row: &deployment::Model,

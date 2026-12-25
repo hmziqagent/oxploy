@@ -206,7 +206,7 @@ pub async fn list_vault_providers(
     Query(query): Query<ListVaultProvidersQuery>,
 ) -> Result<Json<Vec<VaultProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let items: Vec<_> = entity::Entity::find()
+    let items = entity::Entity::find()
         .all(&state.db)
         .await?
         .into_iter()
@@ -217,8 +217,9 @@ pub async fn list_vault_providers(
                     .as_ref()
                     .is_none_or(|org| org == "default" || *org == row.organization_id)
         })
+        .map(VaultProviderResponse::from)
         .collect();
-    Ok(Json(items.into_iter().map(VaultProviderResponse::from).collect()))
+    Ok(Json(items))
 }
 
 #[instrument(skip_all)]

@@ -238,11 +238,6 @@ pub async fn list_networks(
     Ok(Json(responses))
 }
 
-/// Resolve the organization a network row should belong to. Auto-imported
-/// networks (and create/import requests that omit a valid org) fall back to
-/// the first organization — `network.organizationId` has an FK constraint,
-/// so an empty string would violate it.
-
 async fn owns_network(
     state: &AppState,
     auth: &AuthUser,
