@@ -220,16 +220,18 @@ pub fn scan_compose(compose_yaml: &str) -> TemplateResult<MagicScan> {
             .into_iter()
             .chain(environment_entries(build_args));
         for (name, value) in entries {
-            let found = match parse_key(&name) {
-                Some((kind, var_name, port)) => {
-                    let path = match (&kind, value.as_deref()) {
-                        (MagicKind::Fqdn | MagicKind::Url, Some(path)) if path.starts_with('/') => {
-                            Some(path.to_owned())
-                        }
-                        // A value of its own is the file's answer, not a request.
-                        (_, Some(_)) => continue,
-                        _ => None,
-                    };
+            let asked = parse_key(&name).and_then(|(kind, var_name, port)| {
+                let path = match (&kind, value.as_deref()) {
+                    (MagicKind::Fqdn | MagicKind::Url, Some(path)) if path.starts_with('/') => {
+                        Some(path.to_owned())
+                    }
+                    (_, Some(_)) => return None,
+                    _ => None,
+                };
+                Some((kind, var_name, port, path))
+            });
+            let found = match asked {
+                Some((kind, var_name, port, path)) => {
                     vec![MagicVariable {
                         key: name,
                         kind,
@@ -248,13 +250,13 @@ pub fn scan_compose(compose_yaml: &str) -> TemplateResult<MagicScan> {
                     .filter_map(|reference| {
                         let (kind, var_name, port) = parse_key(&reference)?;
                         Some(MagicVariable {
+                            declared: reference == name,
                             key: reference,
                             kind,
                             service: service_name.to_owned(),
                             name: var_name,
                             port,
                             path: None,
-                            declared: false,
                         })
                     })
                     .collect(),
