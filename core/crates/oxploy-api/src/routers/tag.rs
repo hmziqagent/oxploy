@@ -115,12 +115,13 @@ pub async fn create_tag(
 ) -> Result<Json<TagResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
-    auth.require_org_match(&body.organization_id, "organization")?;
+    let organization_id =
+        crate::tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
     let created = oxploy_infra::db::services::infra::create_tag(
         &state.db,
         body.name,
         body.color,
-        body.organization_id,
+        organization_id,
     )
     .await?;
     Ok(Json(TagResponse::from(created)))

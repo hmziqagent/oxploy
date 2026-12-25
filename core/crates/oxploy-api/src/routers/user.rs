@@ -195,18 +195,21 @@ pub async fn create_user(
     let password_hash =
         hash_password(&body.password).map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let user = oxploy_infra::db::services::auth::create_user(&state.db, body.email, false).await?;
+    let txn = state.db.begin().await?;
+    let user = oxploy_infra::db::services::auth::create_user(&txn, body.email, false).await?;
 
     // Credentials account (provider "credentials", account_id = email — the
     // same shape the register flow creates).
     oxploy_infra::db::services::auth::create_account(
-        &state.db,
+        &txn,
         user.id.clone(),
         "credentials".to_owned(),
         user.email.clone(),
         Some(password_hash),
     )
     .await?;
+    join_organization_of(&auth, &txn, &user.id).await?;
+    txn.commit().await?;
 
     // Update name fields if provided.
     if body.first_name.is_some() || body.last_name.is_some() {
@@ -223,6 +226,21 @@ pub async fn create_user(
     }
 
     Ok(Json(UserResponse::from(user)))
+}
+
+async fn join_organization_of(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseTransaction,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    let organization_id = match auth.organization_id() {
+        Some(id) => Some(id),
+        None => oxploy_infra::db::services::auth::only_organization_id(db).await?,
+    };
+    if let Some(id) = organization_id {
+        super::organization::create_member_row_in_txn(db, &id, user_id, "member").await?;
+    }
+    Ok(())
 }
 
 /// Request body for creating a user with explicit credentials (admin-only, IAM-026).
@@ -311,6 +329,9 @@ pub async fn create_user_with_credentials(
         Some(password_hash),
     )
     .await?;
+    if body.is_admin != Some(true) {
+        join_organization_of(&auth, &txn, &created.id).await?;
+    }
 
     txn.commit().await?;
 

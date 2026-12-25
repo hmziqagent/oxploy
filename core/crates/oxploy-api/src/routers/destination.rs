@@ -168,7 +168,8 @@ pub async fn create_destination(
 ) -> Result<Json<DestinationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Destination)?;
     body.validate()?;
-    auth.require_org_match(&body.organization_id, "organization")?;
+    let organization_id =
+        crate::tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
     check_bunny(body.provider.as_deref(), &body.region, &body.endpoint)?;
     let enc_access_key = crypto::encrypt_value(state.encryption_key.as_deref(), &body.access_key)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -183,7 +184,7 @@ pub async fn create_destination(
         body.bucket,
         body.region,
         body.endpoint,
-        body.organization_id,
+        organization_id,
     )
     .await?;
 

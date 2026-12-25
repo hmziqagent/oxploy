@@ -5,9 +5,9 @@ use axum::response::{IntoResponse, Response};
 use oxploy_domain::permissions::Action;
 use oxploy_infra::db::entities::{
     ai, application, automation_action, automation_procedure, automation_repo, automation_run,
-    automation_schedule, automation_webhook, certificate, compose, deployment, dns_provider,
-    domain, network, notification, project, project_group, registry, resource_sync, server,
-    ssh_key, vault_provider,
+    automation_schedule, automation_webhook, certificate, cloud_init_script, cloud_provider_token,
+    compose, deployment, dns_provider, domain, network, notification, project, project_group,
+    registry, resource_sync, server, ssh_key, vault_provider,
 };
 use sea_orm::{DatabaseConnection, EntityTrait};
 
@@ -40,6 +40,8 @@ enum Resource {
     Repo,
     Sync,
     Webhook,
+    CloudToken,
+    CloudScript,
 }
 
 fn resource_of(segments: &[&str]) -> Option<Resource> {
@@ -60,6 +62,8 @@ fn resource_of(segments: &[&str]) -> Option<Resource> {
         ("notifications", 1 | 2) => Resource::Notification,
         ("networks", 1) => Resource::Network,
         ("dns-providers", 1) => Resource::DnsProvider,
+        ("cloud-providers", 2) if segments.get(1) == Some(&"tokens") => Resource::CloudToken,
+        ("cloud-init-scripts", 1) => Resource::CloudScript,
         ("automation", 2) => match segments.get(1).copied()? {
             "procedures" => Resource::Procedure,
             "actions" => Resource::AutomationAction,
@@ -85,7 +89,7 @@ fn action_of(method: &Method, segments: &[&str]) -> Action {
             "deploy" | "stop" | "start" | "pause" | "unpause" | "redeploy" | "reload"
             | "restart" | "run" | "cancel-deployment" | "clean-queues" | "kill-build"
             | "mark-running" | "upload" | "wake" | "tick" | "preview-deploy" | "previews"
-            | "kill" => Action::Execute,
+            | "kill" | "clear-deployments" => Action::Execute,
             _ => Action::Update,
         },
         _ => Action::Update,
@@ -246,6 +250,18 @@ async fn check(
         }
         Resource::Webhook => {
             owned_by!(auth, db, automation_webhook, id, "webhook", |r| r.organization_id);
+            Ok(())
+        }
+        Resource::CloudToken => {
+            owned_by!(auth, db, cloud_provider_token, id, "cloud provider token", |r| Some(
+                r.organization_id
+            ));
+            Ok(())
+        }
+        Resource::CloudScript => {
+            owned_by!(auth, db, cloud_init_script, id, "cloud-init script", |r| Some(
+                r.organization_id
+            ));
             Ok(())
         }
         Resource::Run => match automation_run::Entity::find_by_id(id.to_owned()).one(db).await? {

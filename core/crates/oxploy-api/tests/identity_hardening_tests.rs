@@ -568,3 +568,78 @@ async fn forwarded_addresses_count_only_from_a_proxy() {
     assert_eq!(ip_of("203.0.113.9:40000").await.as_deref(), Some("203.0.113.9"));
     assert_eq!(ip_of("10.0.0.2:40000").await.as_deref(), Some("198.51.100.7"));
 }
+
+#[tokio::test]
+async fn accounts_from_before_links_keep_their_single_sign_on() {
+    if skip_without_database().await {
+        return;
+    }
+    let c = cast().await;
+    let s = &c.state;
+    let idp = start_idp().await;
+    add_provider(s, "entra", None, "elsewhere.test", &idp.base).await;
+    let unverified = |sub: &str, email: &str| {
+        *idp.claims.lock().unwrap() = json!({ "sub": sub, "email": email });
+    };
+
+    unverified("m", "member1@p14.test");
+    assert_eq!(oidc(s, "entra", None).await.status, StatusCode::FORBIDDEN, "not from before");
+
+    for user_id in [&c.member1_id, &c.platform_id] {
+        oxploy_infra::db::entities::sso_email_match::ActiveModel { user_id: Set(user_id.clone()) }
+            .insert(&s.db)
+            .await
+            .unwrap();
+    }
+    idp.asserts("m", "member1@p14.test", false);
+    assert_eq!(oidc(s, "entra", None).await.status, StatusCode::FORBIDDEN, "refused by the host");
+
+    unverified("m", "member1@p14.test");
+    let known = oidc(s, "entra", None).await;
+    assert_eq!(known.body["user_id"], json!(c.member1_id), "{}", known.body);
+    unverified("other", "member1@p14.test");
+    assert_eq!(oidc(s, "entra", None).await.status, StatusCode::FORBIDDEN, "only once");
+
+    unverified("platform@p14.test", "");
+    let admin = oidc(s, "entra", None).await;
+    assert_eq!(admin.body["user_id"], json!(c.platform_id), "{}", admin.body);
+}
+
+#[tokio::test]
+async fn an_organization_does_not_take_over_an_account_from_before_links() {
+    if skip_without_database().await {
+        return;
+    }
+    let c = cast().await;
+    let s = &c.state;
+    let idp = start_idp().await;
+    add_provider(s, "acme", Some(&c.org1), "p14.test", &idp.base).await;
+    for user_id in [&c.outsider_id, &c.platform_id] {
+        oxploy_infra::db::entities::sso_email_match::ActiveModel { user_id: Set(user_id.clone()) }
+            .insert(&s.db)
+            .await
+            .unwrap();
+    }
+    for email in ["outsider@p14.test", "platform@p14.test"] {
+        idp.asserts("x", email, true);
+        assert_eq!(oidc(s, "acme", None).await.status, StatusCode::FORBIDDEN, "{email}");
+    }
+}
+
+#[tokio::test]
+async fn a_user_made_by_an_administrator_works_in_the_organization() {
+    if skip_without_database().await {
+        return;
+    }
+    let c = cast().await;
+    let s = &c.state;
+    for (uri, email) in [("/users", "one@p14.test"), ("/users/with-credentials", "two@p14.test")] {
+        let body = json!({ "email": email, "password": "a-long-password" }).to_string();
+        let made = expect(s, "POST", uri, "owner1-token", Some(&body), StatusCode::OK).await;
+        let id = made["id"].as_str().unwrap();
+        add_session(&s.db, id, email).await;
+        let seen = expect(s, "GET", "/projects", email, None, StatusCode::OK).await;
+        let seen = seen.to_string();
+        assert!(seen.contains(&c.p1) && !seen.contains(&c.p3), "{seen}");
+    }
+}
