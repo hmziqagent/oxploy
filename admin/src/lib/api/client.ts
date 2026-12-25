@@ -2019,6 +2019,7 @@ export const volumeBackupApi = {
 	get: (id: string) => apiFetch<VolumeBackup>(`/volume-backups/${id}`),
 	create: (body: CreateVolumeBackupBody) => apiFetch<VolumeBackup>("/volume-backups", { method: "POST", body: JSON.stringify(body) }),
 	delete: (id: string) => apiFetch<{ ok: boolean }>(`/volume-backups/${id}`, { method: "DELETE" }),
+	executions: (id: string) => apiFetchList<Schema<"VolumeBackupExecutionResponse">>(`/volume-backups/${id}/executions`),
 };
 
 // ── Notifications ─────────────────────────────────────────────────────

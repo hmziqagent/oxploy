@@ -185,6 +185,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         automation_webhook::Entity,
         backup::Entity,
         backup_execution::Entity,
+        volume_backup_execution::Entity,
         bitbucket::Entity,
         build::Entity,
         builder::Entity,

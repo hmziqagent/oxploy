@@ -1,4 +1,5 @@
 <script lang="ts">
+	import VolumeBackupRuns from "$lib/components/shared/VolumeBackupRuns.svelte";
 	import { push } from "svelte-spa-router";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
@@ -1570,6 +1571,7 @@
 
 	const volumeBackupsQuery = useQuery(() => volumeBackupApi.listByApp(serviceId));
 	const volumeBackups = $derived((volumeBackupsQuery.data as VolumeBackup[] | null) || []);
+	let runsOf = $state<VolumeBackup | null>(null);
 
 	let showCreateVolumeBackup = $state(false);
 	let vbName = $state("");
@@ -2514,6 +2516,9 @@
 												</span>
 											</td>
 											<td class="px-4 py-3 text-right">
+												<Button variant="ghost" size="sm" onclick={() => (runsOf = runsOf?.id === vb.id ? null : vb)}>
+													{runsOf?.id === vb.id ? "Hide history" : "History"}
+												</Button>
 												<Button variant="ghost" size="sm" onclick={() => deleteVolumeBackupMut.mutate(vb.id)}>
 													<Trash2 class="size-4 text-destructive" />
 												</Button>
@@ -2523,6 +2528,11 @@
 								</tbody>
 							</table>
 						</div>
+						{#if runsOf}
+							<div class="mt-4">
+								<VolumeBackupRuns backupId={runsOf.id} name={runsOf.name} />
+							</div>
+						{/if}
 					{/if}
 				</CardContent>
 			</Card>

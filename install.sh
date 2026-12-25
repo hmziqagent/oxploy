@@ -414,6 +414,22 @@ resolve_update_image() {
     fi
 }
 
+# why: a directory this user cannot search looks empty to `[ -f ]`, and an
+# empty-looking data dir gets fresh credentials written over the old ones.
+require_readable_data_dir() {
+    if [ -e "$DATA_DIR" ] && { [ ! -r "$DATA_DIR" ] || [ ! -x "$DATA_DIR" ]; }; then
+        error "$DATA_DIR is readable only by its owner: run this script as that user or with sudo."
+    fi
+}
+
+private_dir() {
+    [ -d "$1" ] || sudo mkdir -p "$1"
+    if [ ! -O "$1" ] && [ "$(id -u)" != "0" ]; then
+        sudo chown "$(id -u):$(id -g)" "$1"
+    fi
+    chmod 700 "$1"
+}
+
 # ── Install: Docker Compose mode ────────────────────────────────────────
 #
 # Credentials mirror the standalone path: the canonical at-rest key lives in
@@ -430,9 +446,7 @@ install_compose() {
 
     # Config root first — the canonical key file and the keyed marker are
     # persisted here (shared with the standalone path, one key per host).
-    if [ ! -d "$DATA_DIR" ]; then
-        sudo mkdir -p "$DATA_DIR"
-    fi
+    private_dir "$DATA_DIR"
 
     # Reuse persisted credentials on reinstall (never regenerate a data key):
     # $ENV_FILE carries the keyed marker, $COMPOSE_ENV_FILE the compose creds.
@@ -519,8 +533,9 @@ install_standalone() {
 
     # Create directories first — the key/env files below are persisted here.
     info "Creating data directories..."
-    sudo mkdir -p "$DATA_DIR/traefik/dynamic"
-    sudo mkdir -p "$VOLUME_DIR"
+    private_dir "$DATA_DIR"
+    mkdir -p "$DATA_DIR/traefik/dynamic"
+    private_dir "$VOLUME_DIR"
 
     # Credentials: reuse persisted ones (reinstall) or generate fresh.
     if [ -f "$ENV_FILE" ]; then
@@ -587,6 +602,7 @@ install_standalone() {
 
 update_compose() {
     cd "$SCRIPT_DIR"
+    private_dir "$DATA_DIR"
     # Marker first (it survives the loss of $COMPOSE_ENV_FILE), then compose
     # credentials.
     if [ -f "$ENV_FILE" ]; then
@@ -621,6 +637,7 @@ update_compose() {
 }
 
 update_standalone() {
+    private_dir "$DATA_DIR"
     load_env_file "$ENV_FILE"
     [ -n "${DATABASE_URL:-}" ] || error "$ENV_FILE has no DATABASE_URL — reinstall to regenerate credentials."
     [ -n "${OXPLOY_SECRET:-}" ] || error "$ENV_FILE has no OXPLOY_SECRET — reinstall to regenerate credentials."
@@ -637,6 +654,8 @@ update_standalone() {
 }
 
 # ── Run ──────────────────────────────────────────────────────────────────
+
+require_readable_data_dir
 
 if [ "$ACTION" = "update" ]; then
     # Defer #31: honor the persisted install MODE over directory-shape

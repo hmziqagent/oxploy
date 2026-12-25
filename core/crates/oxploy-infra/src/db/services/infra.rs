@@ -327,7 +327,7 @@ pub async fn create_backup(
         service_database_id: Set(None),
         user_id: Set(None),
         metadata: Set(None),
-        include_encryption_key: Set(true),
+        include_encryption_key: Set(false),
         wal_archiving: Set(false),
         replica_destination_id: Set(None),
         compression_cpu_percentage: Set(None),

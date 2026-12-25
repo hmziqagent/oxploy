@@ -251,6 +251,9 @@ pub struct CreateBackupRequest {
     /// destination, so the database can be restored to a moment (P08.S05).
     #[garde(skip)]
     pub wal_archiving: Option<bool>,
+    /// For a web-server backup: put the data key into the archive too.
+    #[garde(skip)]
+    pub include_encryption_key: Option<bool>,
     /// CPU percentage the dump compression may use, 1 to 100 (BAK-017).
     #[garde(skip)]
     pub compression_cpu_percentage: Option<i32>,
@@ -587,7 +590,7 @@ pub async fn create_backup(
             service_database_id: sea_orm::Set(None),
             user_id: sea_orm::Set(None),
             metadata: sea_orm::Set(metadata),
-            include_encryption_key: sea_orm::Set(true),
+            include_encryption_key: sea_orm::Set(body.include_encryption_key.unwrap_or(false)),
             wal_archiving: sea_orm::Set(body.wal_archiving.unwrap_or(false)),
             replica_destination_id: sea_orm::Set(replica_destination_id),
             compression_cpu_percentage: sea_orm::Set(body.compression_cpu_percentage),
@@ -623,6 +626,8 @@ pub struct UpdateBackupRequest {
     /// It is turned on by the next run of the backup, which restarts the
     /// database once for it.
     pub wal_archiving: Option<bool>,
+    /// For a web-server backup: put the data key into the archive too.
+    pub include_encryption_key: Option<bool>,
     /// Optional second S3 destination that receives a copy after the primary
     /// upload (P08.S04, BAK-013). Pass an empty string to remove the replica.
     pub replica_destination_id: Option<String>,
@@ -756,6 +761,9 @@ pub async fn update_backup(
     }
     if let Some(database) = body.database {
         active.database = sea_orm::Set(database);
+    }
+    if let Some(include) = body.include_encryption_key {
+        active.include_encryption_key = sea_orm::Set(include);
     }
     if let Some(wal_archiving) = body.wal_archiving {
         active.wal_archiving = sea_orm::Set(wal_archiving);
@@ -896,7 +904,7 @@ async fn s3_key_to_restore(
         return Ok(key);
     }
     let s3 = backup_store(state, backup).await?;
-    newest_backup_file(&s3, backup).await
+    newest_backup_file(&state.db, &s3, backup).await
 }
 
 /// Put the restore of `backup` on the queue, with the deployment whose log
@@ -1109,7 +1117,7 @@ pub async fn restore_compose_volume(
         Some(key) if !key.is_empty() => key,
         _ => {
             let s3 = backup_store(&state, &backup).await?;
-            newest_backup_file(&s3, &backup).await?
+            newest_backup_file(&state.db, &s3, &backup).await?
         }
     };
 
@@ -1156,10 +1164,11 @@ pub async fn restore_compose_volume(
 /// an engine backup alike, and every page of its listing is read. Answered
 /// with 404 when the folder holds no file, and 502 when it cannot be listed.
 async fn newest_backup_file(
+    db: &sea_orm::DatabaseConnection,
     s3: &oxploy_infra::s3::ObjectStore,
     backup: &oxploy_infra::db::entities::backup::Model,
 ) -> Result<String, ApiError> {
-    oxploy_jobs::backup::newest_backup_file(s3, backup).await.map_err(|error| match error {
+    oxploy_jobs::backup::newest_backup_file(db, s3, backup).await.map_err(|error| match error {
         error @ oxploy_jobs::JobError::NotFound { .. } => ApiError::NotFound(error.to_string()),
         error @ oxploy_jobs::JobError::S3(_) => ApiError::Upstream(error.to_string()),
         other => ApiError::Internal(other.to_string()),
@@ -1850,7 +1859,7 @@ pub async fn restore_webserver(
         Some(key) if !key.is_empty() => key,
         _ => {
             let s3 = backup_store(&state, &backup).await?;
-            newest_backup_file(&s3, &backup).await?
+            newest_backup_file(&state.db, &s3, &backup).await?
         }
     };
 
@@ -2121,7 +2130,10 @@ pub async fn download_url(
     // the WAL archive that lies beside the dumps (P08.S05).
     let s3_key = match params.s3_key.filter(|key| !key.is_empty()) {
         Some(key) => key,
-        None => newest_backup_file(&oxploy_infra::s3::ObjectStore::S3(s3.clone()), &backup).await?,
+        None => {
+            newest_backup_file(&state.db, &oxploy_infra::s3::ObjectStore::S3(s3.clone()), &backup)
+                .await?
+        }
     };
     if !s3_key.starts_with(&folder) || s3_key.ends_with('/') {
         return Err(ApiError::BadRequest(format!(
@@ -2470,7 +2482,7 @@ pub async fn restore_plan(
     } else {
         match params.s3_key.filter(|key| !key.is_empty()) {
             Some(key) => Some(key),
-            None => Some(newest_backup_file(&s3, &backup).await?),
+            None => Some(newest_backup_file(&state.db, &s3, &backup).await?),
         }
     };
     let target = RestoreTarget {
@@ -3071,6 +3083,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3094,6 +3107,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3117,6 +3131,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3142,6 +3157,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3165,6 +3181,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3188,6 +3205,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3211,6 +3229,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3234,6 +3253,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3257,6 +3277,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3281,6 +3302,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
