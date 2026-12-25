@@ -3753,6 +3753,7 @@ async fn preview_matches_clone_source() {
         domain_id: Set(None),
         created_at: Set("2026-12-11T00:00:00Z".to_owned()),
         expires_at: Set(None),
+        docker_tag: Set(None),
     }
     .insert(&state.db)
     .await
@@ -5946,4 +5947,211 @@ async fn webhook_git_source_no_account_on_github_skipped() {
     assert_eq!(value["skipped"][0]["application"], "prv026neg-app", "{value}");
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(fake.count().await, 0, "the enterprise account was asked of github.com");
+}
+
+async fn jobs_of(state: &AppState, app_id: &str) -> Vec<oxploy_infra::db::entities::job::Model> {
+    oxploy_jobs::queue::list_jobs(
+        &state.db,
+        oxploy_jobs::queue::JobFilter { application_id: Some(app_id), ..Default::default() },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn preview_of_a_branch_or_tag_is_reused_and_counted() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key = state.encryption_key.clone().unwrap().as_ref().clone();
+    let app = make_preview_app(&state, "refpreview-app", "ref-secret", &key).await;
+    update_app(&state, &app, |a| a.preview_limit = Set(Some(1))).await;
+    let uri = format!("/applications/{app}/previews");
+
+    for _ in 0..2 {
+        let (status, body, _) =
+            send(&state, MAKER_TOKEN, "POST", &uri, Some(json!({"branch": "feat/a"}))).await;
+        assert!(status.is_success(), "{status} {body}");
+    }
+    let previews = previews_of(&state, &app).await;
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[0].branch, "feat/a");
+
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "POST", &uri, Some(json!({"branch": "feat/b"}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "POST", &uri, Some(json!({"tag": "v2"}))).await;
+    assert!(status.is_client_error(), "a tag for a Git application: {status} {body}");
+
+    let docker = make_project_env_app(&state, "tagpreview-app").await;
+    update_app(&state, &docker, |a| {
+        a.source_type = Set(oxploy_infra::db::entities::enums::SourceType::Docker);
+        a.docker_image = Set(Some("registry.example:5000/acme/api:latest".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+    let uri = format!("/applications/{docker}/previews");
+    for _ in 0..2 {
+        let (status, body, _) =
+            send(&state, MAKER_TOKEN, "POST", &uri, Some(json!({"tag": "v2"}))).await;
+        assert!(status.is_success(), "{status} {body}");
+    }
+    let previews = previews_of(&state, &docker).await;
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[0].docker_tag.as_deref(), Some("v2"));
+}
+
+#[tokio::test]
+async fn a_reopened_pull_request_gets_its_preview() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key = state.encryption_key.clone().unwrap().as_ref().clone();
+    let app = make_preview_app(&state, "reopened-app", "reopened-secret", &key).await;
+    let body = json!({
+        "action": "reopened",
+        "number": 9,
+        "pull_request": {
+            "number": 9,
+            "title": "Again",
+            "html_url": "https://github.com/acme/api/pull/9",
+            "base": {"ref": "main", "repo": {"full_name": "acme/api"}},
+            "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "acme/api", "fork": false}},
+            "user": {"login": "dev"}
+        },
+        "repository": {"full_name": "acme/api", "html_url": "https://github.com/acme/api"}
+    })
+    .to_string();
+    let signature = sign("reopened-secret", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &signature)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(previews_of(&state, &app).await.len(), 1, "{value}");
+}
+
+#[tokio::test]
+async fn deleting_an_application_cancels_its_queued_deploys() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let app = make_project_env_app(&state, "deleted-app").await;
+    update_app(&state, &app, |a| {
+        a.source_type = Set(oxploy_infra::db::entities::enums::SourceType::Docker);
+        a.docker_image = Set(Some("nginx:latest".to_owned()));
+    })
+    .await;
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "POST", &format!("/applications/{app}/deploy"), None).await;
+    assert!(status.is_success(), "{status} {body}");
+    assert!(!jobs_of(&state, &app).await.is_empty());
+
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "DELETE", &format!("/applications/{app}"), None).await;
+    assert!(status.is_success(), "{status} {body}");
+    let jobs = jobs_of(&state, &app).await;
+    assert!(jobs.iter().all(|job| !oxploy_jobs::queue::IN_QUEUE.contains(&job.status)), "{jobs:?}");
+}
+
+#[tokio::test]
+async fn a_cloned_application_has_no_manual_webhook_secret() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key = state.encryption_key.clone().unwrap().as_ref().clone();
+    let app = make_preview_app(&state, "clonedsecret-app", "clone-secret", &key).await;
+    let (status, body, _) =
+        send(&state, MAKER_TOKEN, "POST", &format!("/applications/{app}/clone"), Some(json!({})))
+            .await;
+    assert!(status.is_success(), "{status} {body}");
+    use sea_orm::EntityTrait;
+    let clones: Vec<_> = oxploy_infra::db::entities::application::Entity::find()
+        .all(&state.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.application_id != app)
+        .collect();
+    assert_eq!(clones.len(), 1, "{body}");
+    assert_eq!(clones[0].manual_webhook_secret_github, None);
+}
+
+#[tokio::test]
+async fn a_bitbucket_push_deploys_each_branch_and_no_tag() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key = state.encryption_key.clone().unwrap().as_ref().clone();
+    let mut apps = Vec::new();
+    for (name, branch) in [("bbmain-app", "main"), ("bbside-app", "side")] {
+        let app = make_project_env_app(&state, name).await;
+        update_app(&state, &app, |a| {
+            a.source_type = Set(oxploy_infra::db::entities::enums::SourceType::Bitbucket);
+            a.bitbucket_owner = Set(Some("acme".to_owned()));
+            a.bitbucket_repository = Set(Some("api".to_owned()));
+            a.bitbucket_branch = Set(Some(branch.to_owned()));
+            a.manual_webhook_secret_bitbucket = Set(Some(sealed_with(&key, "bb-secret")));
+        })
+        .await;
+        apps.push(app);
+    }
+    let push = |changes: Value| {
+        json!({"push": {"changes": changes}, "repository": {"full_name": "acme/api"}}).to_string()
+    };
+    let deliver = async |body: String| {
+        let signature = sign("bb-secret", &body);
+        let (status, value, _) = send_raw(
+            &state,
+            "POST",
+            "/bitbucket/webhook",
+            &[("x-event-key", "repo:push"), ("x-hub-signature", &signature)],
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+    };
+
+    deliver(push(json!([{"new": {"type": "tag", "name": "main"}}]))).await;
+    assert_eq!(deployments_of(&state, &apps[0]).await, 0);
+
+    deliver(push(json!([
+        {"new": {"type": "branch", "name": "side", "target": {"hash": "a1", "message": "one"}}},
+        {"new": {"type": "branch", "name": "main", "target": {"hash": "b2", "message": "two"}}},
+    ])))
+    .await;
+    for app in &apps {
+        assert_eq!(deployments_of(&state, app).await, 1);
+    }
+}
+
+#[tokio::test]
+async fn build_paths_outside_the_repository_are_refused() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let app = make_project_env_app(&state, "outsidepath-app").await;
+    for field in ["dockerfile", "docker_context_path", "publish_directory"] {
+        let (status, body, _) = send(
+            &state,
+            MAKER_TOKEN,
+            "PATCH",
+            &format!("/applications/{app}"),
+            Some(json!({field: "../../etc"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}: {body}");
+    }
 }

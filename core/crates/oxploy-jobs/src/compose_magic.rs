@@ -14,6 +14,7 @@
 //! file.
 
 use oxploy_infra::db::entities::compose;
+use oxploy_infra::git::contain::read_contained;
 use sea_orm::{
     ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, QueryFilter, Set,
 };
@@ -54,7 +55,7 @@ pub(crate) async fn deployable_compose(
     let clone = clone_compose_repository(db, compose).await?;
     // The temporary directory goes with `clone` when this returns, however it
     // returns.
-    match tokio::fs::read_to_string(clone.path().join(&rel)).await {
+    match read_contained(clone.path(), &rel).await {
         Ok(source) => merged_compose_source(db, compose, source, Some(clone.path())).await,
         Err(e) => Err(JobError::Other(format!(
             "the repository of the compose on its branch holds no compose file {rel}: {e}"
@@ -165,9 +166,9 @@ async fn merged_compose_source(
         let content = match file_mount_content(&mounts, rel) {
             Some(content) => content,
             None => match dir {
-                Some(dir) => tokio::fs::read_to_string(dir.join(rel))
-                    .await
-                    .map_err(|e| unreadable(&format!(": {e}")))?,
+                Some(dir) => {
+                    read_contained(dir, rel).await.map_err(|e| unreadable(&format!(": {e}")))?
+                }
                 None => return Err(unreadable("")),
             },
         };

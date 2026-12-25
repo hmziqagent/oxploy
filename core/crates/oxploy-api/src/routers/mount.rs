@@ -37,6 +37,8 @@ pub struct MountResponse {
     pub redis_id: Option<String>,
     pub libsql_id: Option<String>,
     pub engine_database_id: Option<String>,
+    /// Whether previews use this volume or file itself, not a copy of their own.
+    pub share_with_previews: bool,
 }
 
 impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
@@ -59,6 +61,7 @@ impl From<oxploy_infra::db::entities::mount::Model> for MountResponse {
             redis_id: m.redis_id,
             libsql_id: m.libsql_id,
             engine_database_id: m.engine_database_id,
+            share_with_previews: m.share_with_previews,
         }
     }
 }
@@ -214,6 +217,10 @@ pub struct CreateMountRequest {
     pub file_path: Option<String>,
     #[garde(skip)]
     pub content: Option<String>,
+    /// Let previews use this volume or file itself, not a copy of their own.
+    #[serde(default)]
+    #[garde(skip)]
+    pub share_with_previews: bool,
 }
 
 /// Request body for creating multiple mounts in one request.
@@ -272,6 +279,7 @@ fn build_mount_input(body: CreateMountRequest) -> Result<MountCreateInput, ApiEr
         volume_name: body.volume_name,
         file_path: body.file_path,
         content: body.content,
+        share_with_previews: body.share_with_previews,
     })
 }
 
@@ -439,6 +447,8 @@ pub struct UpdateMountRequest {
     pub file_path: Option<String>,
     #[garde(skip)]
     pub content: Option<String>,
+    #[garde(skip)]
+    pub share_with_previews: Option<bool>,
 }
 
 /// Update a mount by ID. The Swarm service re-applies mounts on the next
@@ -482,6 +492,9 @@ pub async fn update_mount(
     }
     if let Some(v) = body.content {
         active.content = Set(Some(v));
+    }
+    if let Some(v) = body.share_with_previews {
+        active.share_with_previews = Set(v);
     }
 
     use sea_orm::ActiveModelTrait;
@@ -539,6 +552,7 @@ mod tests {
             redis_id: None,
             libsql_id: None,
             engine_database_id: None,
+            share_with_previews: false,
         };
         let json = serde_json::to_value(&resp).expect("serialize MountResponse");
         assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
@@ -569,6 +583,7 @@ mod tests {
             redis_id: None,
             libsql_id: None,
             engine_database_id: None,
+            share_with_previews: false,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["mount_type"], r#""volume""#);
@@ -597,6 +612,7 @@ mod tests {
             redis_id: None,
             libsql_id: None,
             engine_database_id: None,
+            share_with_previews: false,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["mount_type"], r#""file""#);
@@ -624,6 +640,7 @@ mod tests {
             redis_id: None,
             libsql_id: None,
             engine_database_id: None,
+            share_with_previews: false,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["host_path"], serde_json::Value::Null);
@@ -749,6 +766,7 @@ mod tests {
             volume_name: None,
             file_path: None,
             content: None,
+            share_with_previews: false,
         };
         assert!(req.validate().is_ok());
     }
@@ -772,6 +790,7 @@ mod tests {
             volume_name: None,
             file_path: None,
             content: None,
+            share_with_previews: false,
         };
         assert!(req.validate().is_err());
     }
@@ -795,6 +814,7 @@ mod tests {
             volume_name: None,
             file_path: None,
             content: None,
+            share_with_previews: false,
         };
         assert!(req.validate().is_err());
     }
@@ -818,6 +838,7 @@ mod tests {
             volume_name: None,
             file_path: None,
             content: None,
+            share_with_previews: false,
         };
         assert!(req.validate().is_err());
     }
@@ -842,6 +863,7 @@ mod tests {
             volume_name: None,
             file_path: None,
             content: None,
+            share_with_previews: false,
         };
         assert!(req.validate().is_err());
     }
@@ -866,6 +888,7 @@ mod tests {
             volume_name: Some(long_name),
             file_path: None,
             content: None,
+            share_with_previews: false,
         };
         assert!(req.validate().is_err());
     }
@@ -890,6 +913,7 @@ mod tests {
             volume_name: None,
             file_path: Some(long_path),
             content: None,
+            share_with_previews: false,
         };
         assert!(req.validate().is_err());
     }
@@ -914,6 +938,7 @@ mod tests {
             volume_name: None,
             file_path: None,
             content: None,
+            share_with_previews: false,
         };
         assert!(req.validate().is_err());
     }
@@ -937,6 +962,7 @@ mod tests {
             volume_name: None,
             file_path: Some("/config.yml".into()),
             content: Some(String::new()),
+            share_with_previews: false,
         };
         assert!(req.validate().is_ok());
     }

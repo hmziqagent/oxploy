@@ -3167,6 +3167,7 @@ pub async fn update_application(
         None => existing.source_type,
     };
     let source_columns = SourceColumns::of(&existing, source);
+    let existing_paths = existing.clone();
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
@@ -3352,6 +3353,20 @@ pub async fn update_application(
         active.cancel_superseded = Set(parse_cancel_superseded(&mode)?);
     }
     // Builder options (P17.S16): null clears, as save-build-type writes them.
+    if body.dockerfile.is_some()
+        || body.docker_context_path.is_some()
+        || body.publish_directory.is_some()
+    {
+        super::repo_paths::check_build_paths(
+            super::repo_paths::build_path_of(&existing_paths),
+            body.docker_context_path
+                .as_ref()
+                .unwrap_or(&existing_paths.docker_context_path)
+                .as_deref(),
+            body.dockerfile.as_ref().unwrap_or(&existing_paths.dockerfile).as_deref(),
+            body.publish_directory.as_ref().unwrap_or(&existing_paths.publish_directory).as_deref(),
+        )?;
+    }
     if let Some(v) = body.heroku_version {
         active.heroku_version = Set(v);
     }
@@ -3734,6 +3749,43 @@ async fn reload_on(
     }
 }
 
+pub(crate) async fn cancel_deploys(
+    state: &AppState,
+    filter: oxploy_jobs::queue::JobFilter<'_>,
+) -> Result<bool, ApiError> {
+    let jobs: Vec<_> = oxploy_jobs::queue::list_jobs(&state.db, filter)
+        .await
+        .map_err(ApiError::from)?
+        .into_iter()
+        .filter(|job| oxploy_jobs::queue::IN_QUEUE.contains(&job.status))
+        .collect();
+    let cancelled =
+        oxploy_jobs::queue::cancel_jobs(&state.db, jobs).await.map_err(ApiError::from)?;
+    Ok(!cancelled.stopping.is_empty())
+}
+
+async fn remove_mount_files(state: &AppState, app_name: &str, targets: &[DeployTarget]) {
+    for target in targets {
+        match state.resolve_server(target.server_id.as_deref()).await {
+            Ok(ctx) => {
+                if let Err(error) = oxploy_jobs::preview_data::remove_data_dir(
+                    &ctx,
+                    &state.config.data_dir,
+                    &format!("applications/{app_name}"),
+                )
+                .await
+                {
+                    tracing::warn!(error = %error, "failed to remove the mounted files of an application");
+                }
+                ctx.close().await;
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "a server cannot be reached to remove mounted files");
+            }
+        }
+    }
+}
+
 /// [`Lifecycle::TearDown`] on the server `ctx` reaches. Nothing to remove is
 /// no failure; anything else is, and is returned rather than only logged, so
 /// that the answer can say which server still holds the application.
@@ -4004,6 +4056,7 @@ pub async fn delete_application(
         let results = lifecycle_on_targets(&state, &app, &scoped.targets, action).await;
         outcomes_or_failure(&state.db, action, results).await?;
         remove_proxy_configs(&state, &app.app_name, std::slice::from_ref(&target)).await;
+        remove_mount_files(&state, &app.app_name, std::slice::from_ref(&target)).await;
         let Some(server_id) = target.server_id.clone() else {
             return Err(ApiError::Internal(
                 "the local server cannot be an additional server".to_owned(),
@@ -4018,6 +4071,32 @@ pub async fn delete_application(
         }));
     }
 
+    let stopping = cancel_deploys(
+        &state,
+        oxploy_jobs::queue::JobFilter {
+            application_id: Some(app.application_id.as_str()),
+            kinds: &[oxploy_infra::db::entities::enums::JobKind::Deploy],
+            ..Default::default()
+        },
+    )
+    .await?;
+    for preview in oxploy_infra::db::services::infra::find_preview_deployments_by_application(
+        &state.db,
+        &app.application_id,
+    )
+    .await?
+    {
+        if let Err(error) =
+            super::preview_deployment::tear_down_preview(&state, &app, &preview).await
+        {
+            tracing::warn!(
+                preview_id = %preview.preview_deployment_id,
+                error = %error,
+                "a preview of a deleted application may have left something on its server"
+            );
+        }
+    }
+
     // Tear down the workload on every server (best-effort: 404/503 mean there
     // is nothing to remove; other failures do not block the delete — a stale
     // DB row is worse than a retry-able service removal — but the answer says
@@ -4030,6 +4109,19 @@ pub async fn delete_application(
     remove_proxy_configs(&state, &app.app_name, &scoped.targets).await;
 
     oxploy_infra::db::services::core::delete_application(&state.db, &id).await?;
+
+    if stopping {
+        let swept = lifecycle_on_targets(&state, &app, &scoped.targets, action).await;
+        for (_, result) in swept {
+            if let Err(error) = result {
+                tracing::warn!(
+                    error = %detail_of(&error),
+                    "a deploy that was still running may have left a service behind"
+                );
+            }
+        }
+    }
+    remove_mount_files(&state, &app.app_name, &scoped.targets).await;
 
     // The archive uploaded for the application (SRC-006) has no owner now.
     // Removing it is best-effort: a file left behind costs disk, not a stale row.
@@ -5086,6 +5178,16 @@ pub async fn save_environment(
     super::env_vars::import_lines(&state, super::env_vars::Resource::Application, &id, &text)
         .await?;
 
+    super::repo_paths::check_build_paths(
+        super::repo_paths::build_path_of(&existing),
+        body.docker_context_path
+            .as_deref()
+            .or(existing.docker_context_path.as_deref())
+            .filter(|_| body.docker_context_path.is_some() || body.dockerfile.is_some()),
+        body.dockerfile.as_deref(),
+        body.publish_directory.as_deref(),
+    )?;
+
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     if let Some(v) = body.build_args {
         active.build_args = Set(Some(v));
@@ -5200,6 +5302,16 @@ pub async fn save_build_type(
         },
     )?;
 
+    super::repo_paths::check_build_paths(
+        super::repo_paths::build_path_of(&existing),
+        body.docker_context_path
+            .as_deref()
+            .or(existing.docker_context_path.as_deref())
+            .filter(|_| body.docker_context_path.is_some() || body.dockerfile.is_some()),
+        body.dockerfile.as_deref(),
+        body.publish_directory.as_deref(),
+    )?;
+
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     active.build_type = Set(parsed_build_type);
     if let Some(v) = body.dockerfile {
@@ -5276,6 +5388,7 @@ pub async fn save_github_provider(
     active.repository = Set(body.repository);
     active.branch = Set(body.branch);
     active.owner = Set(body.owner);
+    super::repo_paths::check_build_path("build_path", body.build_path.as_deref())?;
     active.build_path = Set(body.build_path);
     active.github_id = Set(body.github_id);
     if let Some(v) = body.watch_paths {
@@ -5347,6 +5460,7 @@ pub async fn save_gitlab_provider(
     active.gitlab_repository = Set(body.gitlab_repository);
     active.gitlab_owner = Set(body.gitlab_owner);
     active.gitlab_branch = Set(body.gitlab_branch);
+    super::repo_paths::check_build_path("gitlab_build_path", body.gitlab_build_path.as_deref())?;
     active.gitlab_build_path = Set(body.gitlab_build_path);
     active.gitlab_id = Set(body.gitlab_id);
     active.gitlab_project_id = Set(body.gitlab_project_id);
@@ -5417,6 +5531,10 @@ pub async fn save_bitbucket_provider(
     active.bitbucket_repository_slug = Set(body.bitbucket_repository_slug);
     active.bitbucket_owner = Set(body.bitbucket_owner);
     active.bitbucket_branch = Set(body.bitbucket_branch);
+    super::repo_paths::check_build_path(
+        "bitbucket_build_path",
+        body.bitbucket_build_path.as_deref(),
+    )?;
     active.bitbucket_build_path = Set(body.bitbucket_build_path);
     active.bitbucket_id = Set(body.bitbucket_id);
     if let Some(v) = body.watch_paths {
@@ -5483,6 +5601,7 @@ pub async fn save_gitea_provider(
     active.gitea_repository = Set(body.gitea_repository);
     active.gitea_owner = Set(body.gitea_owner);
     active.gitea_branch = Set(body.gitea_branch);
+    super::repo_paths::check_build_path("gitea_build_path", body.gitea_build_path.as_deref())?;
     active.gitea_build_path = Set(body.gitea_build_path);
     active.gitea_id = Set(body.gitea_id);
     if let Some(v) = body.watch_paths {
@@ -5604,6 +5723,10 @@ pub async fn save_git_provider(
     active.source_type = Set(SourceType::Git);
     active.custom_git_url = Set(body.custom_git_url);
     active.custom_git_branch = Set(body.custom_git_branch);
+    super::repo_paths::check_build_path(
+        "custom_git_build_path",
+        body.custom_git_build_path.as_deref(),
+    )?;
     active.custom_git_build_path = Set(body.custom_git_build_path);
     active.custom_git_ssh_key_id = Set(body.custom_git_ssh_key_id);
     if let Some(v) = body.watch_paths {

@@ -710,6 +710,7 @@ use crate::state::AppState;
         crate::routers::image_update::run_now,
 
         crate::routers::preview_deployment::preview_deploy,
+        crate::routers::preview_deployment::create_preview,
         crate::routers::preview_deployment::destroy_preview_deploy,
         crate::routers::preview_deployment::redeploy_preview_deploy,
 

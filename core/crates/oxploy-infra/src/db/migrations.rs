@@ -139,6 +139,7 @@ mod m20261216_000008_create_ai_gateway_sandboxes;
 mod m20261216_000009_create_app_services;
 mod m20261216_000010_add_edge_settings_fault_inject;
 mod m20261217_000001_add_app_service_email_dns_provider;
+mod m20261225_000040_add_preview_sources;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -279,6 +280,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261216_000009_create_app_services::Migration),
             Box::new(m20261216_000010_add_edge_settings_fault_inject::Migration),
             Box::new(m20261217_000001_add_app_service_email_dns_provider::Migration),
+            Box::new(m20261225_000040_add_preview_sources::Migration),
         ]
     }
 }
