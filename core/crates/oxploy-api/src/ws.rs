@@ -1241,7 +1241,7 @@ pub async fn container_terminal_ws(
     let connection = TerminalConnection { reauth, session };
     Ok(ws.on_upgrade(move |socket| async move {
         let _held_conn_guard = ws_guard;
-        handle_container_terminal(socket, state, container_id, query, connection).await;
+        Box::pin(handle_container_terminal(socket, state, container_id, query, connection)).await;
     }))
 }
 

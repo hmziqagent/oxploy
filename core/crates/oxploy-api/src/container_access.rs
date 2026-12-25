@@ -26,7 +26,7 @@ const PLACEMENT: &str = "com.oxploy.placement";
 type Labels = HashMap<String, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ContainerOwner {
+pub struct ContainerOwner {
     pub resource: CapabilityResource,
     pub server_id: Option<String>,
     pub environment_id: String,
@@ -53,7 +53,7 @@ impl Named {
 }
 
 #[derive(Default)]
-pub(crate) struct ContainerOwners {
+pub struct ContainerOwners {
     services: HashMap<String, ContainerOwner>,
     applications: Named,
     composes: Named,
@@ -180,12 +180,12 @@ impl ContainerOwners {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reach {
+pub enum Reach {
     WholeHost,
     OwnServices,
 }
 
-pub(crate) async fn reach(
+pub async fn reach(
     state: &AppState,
     auth: &AuthUser,
     server_id: Option<&str>,
@@ -230,7 +230,7 @@ async fn admit(
     .await
 }
 
-pub(crate) async fn visible(
+pub async fn visible(
     state: &AppState,
     auth: &AuthUser,
     server_id: Option<&str>,
@@ -325,7 +325,7 @@ async fn require(
     }
 }
 
-pub(crate) async fn require_container_scope(
+pub async fn require_container_scope(
     state: &AppState,
     auth: &AuthUser,
     container_id: &str,
@@ -335,7 +335,7 @@ pub(crate) async fn require_container_scope(
     require(state, auth, container_id, server_id, None, action).await
 }
 
-pub(crate) async fn require_container_capability(
+pub async fn require_container_capability(
     state: &AppState,
     auth: &AuthUser,
     container_id: &str,
@@ -346,7 +346,7 @@ pub(crate) async fn require_container_capability(
     require(state, auth, container_id, server_id, Some(capability), action).await
 }
 
-pub(crate) async fn server_of(
+pub async fn server_of(
     state: &AppState,
     container_id: &str,
     named: Option<&str>,

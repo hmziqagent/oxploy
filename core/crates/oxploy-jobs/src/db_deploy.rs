@@ -748,13 +748,13 @@ fn config_args(engine: Engine, mounted: bool) -> Vec<String> {
 
 /// The health check of an engine's container, as Docker takes it. It speaks TLS where the server
 /// does (P07.S21).
-fn health_check(engine: Engine, tls: bool) -> HealthConfig {
+fn health_check(engine: Engine, image: &str, tls: bool) -> HealthConfig {
     // Bollard's durations are nanoseconds, as the Docker API takes them: a
     // value below one millisecond is refused with "Interval in Healthcheck
     // cannot be less than 1ms". The five seconds and five minutes here are
     // therefore written in nanoseconds.
     HealthConfig {
-        test: Some(engine.health_check(tls).test),
+        test: Some(engine.health_check_for(image, tls).test),
         interval: Some(5 * NANOS_PER_SECOND),
         // Thirty seconds, not five: on a slow host a probe's own client (mongosh above all)
         // takes longer than five seconds just to start, and Docker kills it at the timeout
@@ -1744,7 +1744,7 @@ async fn start_container(
                 item.memory_reservation.as_deref(),
             ),
             target_network: &target_network,
-            health_check: health_check(engine, item.enable_ssl),
+            health_check: health_check(engine, &item.docker_image, item.enable_ssl),
             first_start,
             listener,
         },
@@ -1830,7 +1830,7 @@ mod extra_env_tests {
             Engine::Rustfs,
         ];
         for engine in engines {
-            let check = health_check(engine, false);
+            let check = health_check(engine, engine.default_image(), false);
             let interval = check.interval.unwrap_or_default();
             assert_eq!(interval, 5 * NANOS_PER_SECOND, "{engine:?}");
             assert_eq!(check.timeout, Some(30 * NANOS_PER_SECOND), "{engine:?}");

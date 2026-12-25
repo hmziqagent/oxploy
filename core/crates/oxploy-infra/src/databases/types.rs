@@ -1715,6 +1715,30 @@ impl Engine {
         }
     }
 
+    /// The health check of a container of this engine started from `image`.
+    pub fn health_check_for(self, image: &str, tls: bool) -> HealthCheck {
+        // why: the client of ClickHouse 21.8 reads no user or password from the environment, that of 22.8 does.
+        const LAST_GIVEN_ITS_PASSWORD: u32 = 22;
+        let major = image
+            .split('@')
+            .next()
+            .and_then(|name| name.rsplit('/').next())
+            .and_then(|name| name.split_once(':'))
+            .and_then(|(_, tag)| tag.split(['.', '-']).next())
+            .and_then(|major| major.parse::<u32>().ok());
+        if self == Self::Clickhouse && major.is_some_and(|major| major <= LAST_GIVEN_ITS_PASSWORD) {
+            return HealthCheck {
+                test: vec![
+                    "CMD-SHELL".to_owned(),
+                    format!(
+                        "clickhouse-client --user \"$CLICKHOUSE_USER\" --password \"$(cat {PROBE_PASSWORD_FILE} 2>/dev/null || echo \"$CLICKHOUSE_PASSWORD\")\" --query 'SELECT 1' >/dev/null 2>&1"
+                    ),
+                ],
+            };
+        }
+        self.health_check(tls)
+    }
+
     /// How the engine dumps a database, or `None` where it has no dump tool.
     pub const fn dump(self) -> Option<Dump> {
         Some(match self {
@@ -2140,6 +2164,27 @@ mod tests {
                 ["CMD", "/usr/bin/clickhouse", "client", "--query", "SELECT 1"]
             );
         }
+    }
+
+    #[test]
+    fn an_old_clickhouse_is_given_its_password_by_the_probe() {
+        let probe = |image: &str| Engine::Clickhouse.health_check_for(image, false).test;
+        for old in ["clickhouse/clickhouse-server:21.8-alpine", "yandex/clickhouse-server:19"] {
+            assert_eq!(probe(old)[0], "CMD-SHELL", "{old}");
+            assert!(probe(old)[1].contains("--user \"$CLICKHOUSE_USER\""), "{old}");
+        }
+        for new in [
+            "clickhouse/clickhouse-server:23.8",
+            "clickhouse/clickhouse-server:latest-alpine",
+            "registry:5000/clickhouse",
+            "clickhouse/clickhouse-server@sha256:00",
+        ] {
+            assert_eq!(probe(new)[0], "CMD", "{new}");
+        }
+        assert_eq!(
+            Engine::Postgres.health_check_for("postgres:16", false).test,
+            Engine::Postgres.health_check(false).test
+        );
     }
 
     #[test]

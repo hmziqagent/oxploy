@@ -48,14 +48,18 @@ async fn answer(
             container["Id"] == json!(asked) || container["Name"] == json!(format!("/{asked}"))
         })
     });
-    match found {
-        Some(container) => axum::Json(json!({
-            "Id": container["Id"], "Name": container["Name"], "Config": container["Config"],
-        }))
-        .into_response(),
-        None => (StatusCode::NOT_FOUND, axum::Json(json!({ "message": "no such container" })))
-            .into_response(),
-    }
+    found.map_or_else(
+        || {
+            let missing = json!({ "message": "no such container" });
+            (StatusCode::NOT_FOUND, axum::Json(missing)).into_response()
+        },
+        |container| {
+            axum::Json(json!({
+                "Id": container["Id"], "Name": container["Name"], "Config": container["Config"],
+            }))
+            .into_response()
+        },
+    )
 }
 
 async fn host_with(t: &mut Tenants, containers: Vec<Value>) {
@@ -179,10 +183,10 @@ async fn container_lists_show_only_the_callers_own() {
     assert_eq!(names(&t, part, bravo).await, ["/my-own-name"]);
     assert_eq!(names(&t, part, alpha).await, ["/alpha-tenant-compose-web-1"]);
     let stack = "/docker/containers/stack/alpha-tenant-compose";
-    assert!(names(&t, stack, bravo).await.is_empty());
+    assert_eq!(names(&t, stack, bravo).await, [] as [String; 0]);
     assert_eq!(names(&t, stack, alpha).await, ["/alpha-tenant-compose-web-1"]);
     let label = "/docker/containers/by-app-label?label_key=com.oxploy.app-name&label_value=bravo-tenant-app";
-    assert!(names(&t, label, alpha).await.is_empty());
+    assert_eq!(names(&t, label, alpha).await, [] as [String; 0]);
     assert_eq!(names(&t, label, bravo).await, ["/my-own-name"]);
 }
 

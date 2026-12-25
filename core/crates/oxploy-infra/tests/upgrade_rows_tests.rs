@@ -91,10 +91,9 @@ async fn rows_of_the_placeholder_organization_are_adopted() {
         texts(&db, r#"SELECT "tagId" FROM tag WHERE "organizationId" = 'org-a' ORDER BY 1"#).await,
         ["kept-prod", "old-live"]
     );
-    assert!(
-        texts(&db, r#"SELECT "tagId" FROM tag WHERE "organizationId" = 'default'"#)
-            .await
-            .is_empty()
+    assert_eq!(
+        texts(&db, r#"SELECT "tagId" FROM tag WHERE "organizationId" = 'default'"#).await,
+        [] as [String; 0]
     );
     assert_eq!(
         texts(&db, r#"SELECT "projectId" || ' ' || "tagId" FROM project_tag ORDER BY 1"#).await,
@@ -155,6 +154,6 @@ async fn an_upgrade_guesses_no_membership_among_several_organizations() {
 
     Migrator::up(&db, None).await.unwrap();
 
-    assert!(texts(&db, "SELECT user_id FROM member").await.is_empty());
-    assert!(texts(&db, "SELECT user_id FROM sso_email_match").await.is_empty());
+    assert_eq!(texts(&db, "SELECT user_id FROM member").await, [] as [String; 0]);
+    assert_eq!(texts(&db, "SELECT user_id FROM sso_email_match").await, [] as [String; 0]);
 }
