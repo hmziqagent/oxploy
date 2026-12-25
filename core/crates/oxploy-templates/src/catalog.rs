@@ -374,8 +374,7 @@ mod tests {
         .unwrap();
         let mut unresolved = std::collections::BTreeSet::new();
         for template in bundled() {
-            let scan = scan_compose(&template.compose)
-                .unwrap_or_else(|e| panic!("template {}: {e}", template.entry.id));
+            let scan = scan_compose(&template.compose).expect(&template.entry.id);
             let ctx = MagicContext { app_name: "app", server_ip: "203.0.113.7" };
             let resolved = resolve(&scan, &ctx, &std::collections::HashMap::new());
             for variable in &scan.variables {
