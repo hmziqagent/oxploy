@@ -578,3 +578,24 @@ async fn api_keys_of_another_organization_stay_hidden() {
     let list = expect(s, "GET", "/api-keys", &c.owner1_token, None, StatusCode::OK).await;
     assert!(list.to_string().contains(&id));
 }
+
+#[tokio::test]
+async fn a_user_removed_from_an_organization_reaches_nothing_of_it() {
+    let c = cast().await;
+    let s = &c.state;
+    let token = "removed-token";
+    let user = ulid::Ulid::new().to_string();
+    add_user(&s.db, &user, "removed@p14.test", "user").await;
+    add_session(&s.db, &user, token).await;
+    let list = expect(s, "GET", "/projects", token, None, StatusCode::OK).await;
+    assert_eq!(list["total"], 0, "{list}");
+    for uri in [
+        format!("/projects/{}", c.p1),
+        format!("/applications/{}", c.app_p1_e1),
+        format!("/projects/{}/environments", c.p1),
+    ] {
+        expect(s, "GET", &uri, token, None, StatusCode::NOT_FOUND).await;
+    }
+    let users = expect(s, "GET", "/users", token, None, StatusCode::OK).await;
+    assert_eq!(users["total"], 1, "{users}");
+}

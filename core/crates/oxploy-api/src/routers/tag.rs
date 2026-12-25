@@ -38,7 +38,7 @@ impl From<oxploy_infra::db::entities::tag::Model> for TagResponse {
 }
 
 /// List all tags, optionally filtered by organization.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/tags",
@@ -98,7 +98,7 @@ pub struct CreateTagRequest {
 }
 
 /// Create a new tag.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/tags",
@@ -127,7 +127,7 @@ pub async fn create_tag(
 }
 
 /// Delete a tag by ID.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     delete,
     path = "/tags/{id}",
@@ -152,7 +152,7 @@ pub async fn delete_tag(
 }
 
 /// Get a tag by ID.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/tags/{id}",
@@ -184,7 +184,7 @@ pub struct UpdateTagRequest {
 }
 
 /// Rename a tag (proxy-domains task 10).
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     patch,
     path = "/tags/{id}",
@@ -226,7 +226,7 @@ pub struct BulkAssignTagRequest {
 }
 
 /// Assign a tag to many projects at once (proxy-domains task 10).
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/tags/{id}/bulk-assign",
@@ -285,7 +285,7 @@ pub struct AssignTagRequest {
 }
 
 /// Assign a tag to a project.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/tags/{id}/assign",
@@ -328,7 +328,7 @@ pub struct UnassignTagRequest {
 }
 
 /// Unassign a tag from a project.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/tags/{id}/unassign",

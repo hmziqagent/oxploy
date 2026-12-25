@@ -1061,7 +1061,7 @@ impl DockerClient {
     /// Create an exec instance inside a container for interactive terminal use.
     ///
     /// Returns the exec ID that can be used with [`start_exec_tty`].
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn create_exec(
         &self,
         container_id: &str,
@@ -1079,7 +1079,7 @@ impl DockerClient {
     /// escapes (`\x1b[0;0mname\x1b[m`), corrupting parsed paths. Without a
     /// TTY stdout/stderr are demuxed cleanly. Only the interactive terminal
     /// (ws.rs) wants `tty: true` for raw keyboard/ANSI passthrough.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn create_exec_with_tty(
         &self,
         container_id: &str,
@@ -1232,7 +1232,7 @@ impl DockerClient {
     /// Find a running container matching a Docker label filter.
     ///
     /// Returns the first matching container's ID, or `None` if no match.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn find_container_by_label(
         &self,
         label_key: &str,
@@ -1277,7 +1277,7 @@ impl DockerClient {
 
     /// Every running container carrying the label `label_key=label_value`, as
     /// this daemon holds them: a Swarm task on another node is not among them.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn list_running_containers_by_label(
         &self,
         label_key: &str,
@@ -1305,7 +1305,7 @@ impl DockerClient {
     }
 
     /// List volume names matching a Docker label filter (`key=value`).
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn list_volumes_by_label(
         &self,
         label_key: &str,
@@ -1355,7 +1355,7 @@ impl DockerClient {
     /// Runs WITHOUT a TTY (J-23, run 6): TTY execs make tools like busybox
     /// `ls` emit ANSI-colorized output and merge stderr into the stdout
     /// stream, corrupting parsed filenames and exit-code handling.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn exec_in_container(
         &self,
         container_id: &str,
@@ -2266,7 +2266,7 @@ impl DockerClient {
     // ---------------------------------------------------------------------------
 
     /// Deploy a Docker Swarm service.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn create_service(
         &self,
         config: ServiceSpec,
@@ -2275,7 +2275,7 @@ impl DockerClient {
     }
 
     /// Deploy a Docker Swarm service with optional registry credentials.
-    #[instrument(skip(self, auth))]
+    #[instrument(skip_all)]
     pub async fn create_service_with_auth(
         &self,
         config: ServiceSpec,
@@ -2297,7 +2297,7 @@ impl DockerClient {
     ///
     /// `version` is the current service version index obtained from
     /// `inspect_service`. The Docker API rejects stale version numbers.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn update_service(
         &self,
         name: &str,
@@ -2313,7 +2313,7 @@ impl DockerClient {
     }
 
     /// Update a Swarm service with optional registry credentials.
-    #[instrument(skip(self, auth))]
+    #[instrument(skip_all)]
     pub async fn update_service_with_auth(
         &self,
         name: &str,
@@ -2976,7 +2976,7 @@ impl DockerClient {
     }
 
     /// Join a Docker Swarm cluster.
-    #[instrument(skip(self), fields(remote_address = %remote_address))]
+    #[instrument(skip_all, fields(remote_address = %remote_address))]
     pub async fn join_swarm(
         &self,
         remote_address: &str,
@@ -3152,7 +3152,7 @@ impl DockerClient {
     /// Create a Docker network with full driver/IPAM options.
     ///
     /// Maps to upstream network router create — task 12.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn create_network_full(
         &self,
         config: NetworkCreateRequest,
