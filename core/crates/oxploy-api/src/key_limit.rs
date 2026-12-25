@@ -10,7 +10,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait,
 use crate::error::ApiError;
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct KeyLimit {
+pub struct KeyLimit {
     pub full_projects: HashSet<String>,
     pub full_environments: HashSet<String>,
     pub visible_projects: HashSet<String>,
@@ -19,7 +19,7 @@ pub(crate) struct KeyLimit {
     pub service_environments: BTreeMap<String, String>,
 }
 
-pub(crate) const SERVICES: &str = r#"
+pub const SERVICES: &str = r#"
     SELECT "applicationId" AS id, "environmentId" AS env FROM application
     UNION ALL SELECT "composeId", "environmentId" FROM compose
     UNION ALL SELECT "postgresId", "environmentId" FROM postgres
@@ -33,9 +33,7 @@ pub(crate) const SERVICES: &str = r#"
         JOIN compose c ON c."composeId" = d."composeId"
 "#;
 
-pub(crate) async fn all_services(
-    db: &DatabaseConnection,
-) -> Result<Vec<(String, String)>, ApiError> {
+pub async fn all_services(db: &DatabaseConnection) -> Result<Vec<(String, String)>, ApiError> {
     let statement = Statement::from_string(DatabaseBackend::Postgres, SERVICES);
     let rows = db.query_all(statement).await?;
     rows.into_iter()
@@ -52,7 +50,7 @@ fn listed(value: Option<&serde_json::Value>) -> HashSet<String> {
         .collect()
 }
 
-pub(crate) async fn apply(
+pub async fn apply(
     db: &DatabaseConnection,
     key: &api_key::Model,
     ctx: &mut AuthContext,
@@ -110,17 +108,14 @@ pub(crate) async fn apply(
         .visible_projects
         .extend(limit.visible_environments.iter().filter_map(|env| environments.get(env).cloned()));
 
-    let tiers: BTreeMap<String, AccessTier> = owner
-        .as_ref()
-        .map(|owner| {
-            owner
-                .environment_access_tiers
-                .iter()
-                .filter(|(env, _)| limit.visible_environments.contains(*env))
-                .map(|(env, tier)| (env.clone(), *tier))
-                .collect()
-        })
-        .unwrap_or_default();
+    let tiers: BTreeMap<String, AccessTier> = owner.as_ref().map_or_else(BTreeMap::new, |owner| {
+        owner
+            .environment_access_tiers
+            .iter()
+            .filter(|(env, _)| limit.visible_environments.contains(*env))
+            .map(|(env, tier)| (env.clone(), *tier))
+            .collect()
+    });
     ctx.resource_access = Some(ResourceAccess {
         accessed_projects: parsed(&limit.visible_projects, ProjectId::from_str),
         accessed_environments: parsed(&limit.visible_environments, EnvironmentId::from_str),

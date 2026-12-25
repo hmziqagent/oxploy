@@ -14,7 +14,7 @@ const FAILED_WINDOW_MINUTES: i64 = 10;
 const FAILED_COOLDOWN: Duration = Duration::from_mins(15);
 const COOLDOWN: Duration = Duration::from_mins(5);
 
-pub(crate) struct Observed<'a> {
+pub struct Observed<'a> {
     pub template: &'a [&'a str],
     pub path: &'a [&'a str],
     pub row: &'a audit_log::Model,
@@ -28,7 +28,7 @@ struct Alert {
     detail: String,
 }
 
-pub(crate) async fn observe(db: &DatabaseConnection, seen: Observed<'_>) {
+pub async fn observe(db: &DatabaseConnection, seen: Observed<'_>) {
     let row = seen.row;
     let succeeded = row.outcome.as_deref() == Some("success");
     let actor = if row.user_email.is_empty() {
@@ -83,15 +83,14 @@ pub(crate) async fn observe(db: &DatabaseConnection, seen: Observed<'_>) {
                     format!("An API key was created {by}."),
                 );
             }
-            ["sso", "providers", ..]
-            | ["sso", "enforce"]
-            | ["settings", "oauth", ..]
-            | ["scim", "providers", ..] => add(
-                "sso_change",
-                subject.clone(),
-                "Single sign-on settings changed",
-                format!("Single sign-on settings were changed {by}."),
-            ),
+            ["sso" | "scim", "providers", ..] | ["sso", "enforce"] | ["settings", "oauth", ..] => {
+                add(
+                    "sso_change",
+                    subject.clone(),
+                    "Single sign-on settings changed",
+                    format!("Single sign-on settings were changed {by}."),
+                );
+            }
             ["admin", "users", target, "impersonate"] => add(
                 "impersonation",
                 seen.path.get(2).copied().unwrap_or(target).to_owned(),

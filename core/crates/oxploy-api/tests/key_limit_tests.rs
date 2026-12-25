@@ -100,7 +100,7 @@ async fn a_key_limited_to_one_project_cannot_reach_another() {
         StatusCode::OK,
     )
     .await;
-    let other = other["project_id"].as_str().or(other["id"].as_str()).unwrap().to_owned();
+    let other = other["project_id"].as_str().or_else(|| other["id"].as_str()).unwrap().to_owned();
     let outside = key(state, &a.token, json!({ "project_ids": [other] })).await;
     let inside = key(state, &a.token, json!({ "project_ids": [a.project] })).await;
 

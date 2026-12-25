@@ -1,13 +1,13 @@
 mod redact;
-pub(crate) mod security;
-pub(crate) mod target;
+pub mod security;
+pub mod target;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub(crate) use redact::{diff, from_body};
+pub use redact::{diff, from_body};
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Actor {
+pub struct Actor {
     pub user_id: String,
     pub auth_method: &'static str,
     pub api_key_id: Option<String>,
@@ -18,7 +18,7 @@ pub(crate) struct Actor {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Entry {
+pub struct Entry {
     pub organization_id: Option<String>,
     pub user_id: Option<String>,
     pub user_email: String,
@@ -31,7 +31,7 @@ pub(crate) struct Entry {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Trail {
+pub struct Trail {
     pub actor: Option<Actor>,
     pub entries: Vec<Entry>,
     pub claimed_email: Option<String>,
@@ -43,7 +43,7 @@ tokio::task_local! {
     static TRAIL: Arc<Mutex<Trail>>;
 }
 
-pub(crate) async fn scope<F: Future>(trail: Arc<Mutex<Trail>>, future: F) -> F::Output {
+pub async fn scope<F: Future>(trail: Arc<Mutex<Trail>>, future: F) -> F::Output {
     TRAIL.scope(trail, future).await
 }
 
@@ -51,11 +51,11 @@ fn note<R>(change: impl FnOnce(&mut Trail) -> R) -> Option<R> {
     TRAIL.try_with(|trail| change(&mut trail.lock().unwrap_or_else(PoisonError::into_inner))).ok()
 }
 
-pub(crate) fn actor(actor: Actor) {
+pub fn actor(actor: Actor) {
     note(|trail| trail.actor = Some(actor));
 }
 
-pub(crate) fn refine_actor(role: &str, organization_id: Option<String>, service_user: bool) {
+pub fn refine_actor(role: &str, organization_id: Option<String>, service_user: bool) {
     note(|trail| {
         if let Some(actor) = trail.actor.as_mut() {
             actor.role = Some(role.to_owned());
@@ -67,20 +67,20 @@ pub(crate) fn refine_actor(role: &str, organization_id: Option<String>, service_
     });
 }
 
-pub(crate) fn claim(email: &str) {
+pub fn claim(email: &str) {
     let email = email.chars().take(255).collect();
     note(|trail| trail.claimed_email = Some(email));
 }
 
-pub(crate) fn signed_in(user_id: &str) {
+pub fn signed_in(user_id: &str) {
     note(|trail| trail.signed_in = Some(user_id.to_owned()));
 }
 
-pub(crate) fn deny() {
+pub fn deny() {
     note(|trail| trail.denied = true);
 }
 
-pub(crate) fn defer(entry: Entry) -> Option<Entry> {
+pub fn defer(entry: Entry) -> Option<Entry> {
     let mut entry = Some(entry);
     note(|trail| trail.entries.extend(entry.take()));
     entry

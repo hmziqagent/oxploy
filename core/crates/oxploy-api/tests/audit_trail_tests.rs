@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 
@@ -33,7 +33,7 @@ async fn send(
     if body.is_some() {
         builder = builder.header(header::CONTENT_TYPE, "application/json");
     }
-    let body = body.map(|body| body.to_string()).unwrap_or_default();
+    let body = body.map_or_else(String::new, |body| body.to_string());
     let mut request = builder.body(Body::from(body)).unwrap();
     request.extensions_mut().insert(ConnectInfo(SocketAddr::from(([203, 0, 113, 7], 4000))));
     let response = oxploy_api::app(state.clone()).oneshot(request).await.unwrap();

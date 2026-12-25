@@ -70,19 +70,14 @@ fn is_service_family(family: &str) -> bool {
 
 fn open_read(segments: &[&str]) -> bool {
     match segments {
-        ["users", "me"]
+        [
+            "health" | "capabilities" | "database-engines" | "projects" | "deployments"
+            | "resources" | "search" | "templates",
+        ]
+        | ["users", "me"]
         | ["users", "me", "permissions"]
-        | ["health"]
-        | ["capabilities"]
-        | ["database-engines"]
-        | ["projects"]
-        | ["projects", "search"]
-        | ["environments", "search"]
-        | ["deployments"]
+        | ["projects" | "environments", "search"]
         | ["deployments", "centralized"]
-        | ["resources"]
-        | ["search"]
-        | ["templates"]
         | ["templates", _]
         | ["overview", "services" | "domains" | "backups"] => true,
         [family] => is_service_family(family) || OWNED.contains(family),
@@ -173,8 +168,6 @@ async fn route(
     }
     match template {
         ["ws", "listen-deployment", _] => require(owns_deployment(state, limit, param(2)).await?),
-        ["templates", _] if read => Ok(()),
-        ["templates", _, "deploy" | "preview"] => Ok(()),
         ["projects", _, rest @ ..] if has_param(1) => {
             let id = param(1);
             if read && rest.is_empty() {
@@ -191,12 +184,13 @@ async fn route(
                 require(limit.full_environments.contains(id))
             }
         }
-        ["deployments", "application" | "compose", _] => require(limit.services.contains(param(2))),
+        ["deployments", "application" | "compose", _] | ["mounts", "application", _, ..] => {
+            require(limit.services.contains(param(2)))
+        }
         ["deployments", _, ..] if has_param(1) => {
             require(owns_deployment(state, limit, param(1)).await?)
         }
         ["mounts", "service", _, _] => require(limit.services.contains(param(3))),
-        ["mounts", "application", _, ..] => require(limit.services.contains(param(2))),
         [family, _, rest @ ..] if has_param(1) && is_service_family(family) => {
             let id = param(1);
             require(limit.services.contains(id))?;
@@ -210,8 +204,15 @@ async fn route(
             require(owns_row(state, limit, family, param(1)).await?)
         }
         [family] if !read && (is_service_family(family) || OWNED.contains(family)) => Ok(()),
-        ["environments"] if !read => Ok(()),
-        ["mounts", "bulk"] => Ok(()),
+        ["mounts", "bulk"] | ["templates", _, "deploy" | "preview"] => Ok(()),
+        ["templates", _] | ["environments"]
+            if matches!(
+                (read, template.first()),
+                (true, Some(&"templates")) | (false, Some(&"environments"))
+            ) =>
+        {
+            Ok(())
+        }
         _ => Err(not_found()),
     }
 }

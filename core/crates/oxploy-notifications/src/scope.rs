@@ -4,7 +4,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use crate::error::NotificationError;
 use crate::types::{NotificationEvent, NotificationMessage};
 
-pub(crate) async fn restrict(
+pub async fn restrict(
     db: &DatabaseConnection,
     event: NotificationEvent,
     message: &NotificationMessage,
@@ -24,12 +24,9 @@ pub(crate) async fn restrict(
     let needs_project = event.is_project_event() || message.service_id.is_some();
     channels.retain(|channel| {
         let Some(chosen) = &channel.project_ids else { return true };
-        match &project {
-            Some(project) => chosen
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(project))),
-            None => !needs_project,
-        }
+        project.as_ref().map_or(!needs_project, |project| {
+            chosen.as_array().is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(project)))
+        })
     });
     Ok(())
 }

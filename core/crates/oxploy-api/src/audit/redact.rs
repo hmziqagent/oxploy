@@ -89,7 +89,7 @@ fn scrub(field: &str, value: &Value) -> Value {
     }
 }
 
-pub(crate) fn diff(before: &Map<String, Value>, after: &Map<String, Value>) -> Vec<Value> {
+pub fn diff(before: &Map<String, Value>, after: &Map<String, Value>) -> Vec<Value> {
     after
         .iter()
         .filter(|(field, _)| !IGNORED.contains(&normalized(field).as_str()))
@@ -102,7 +102,7 @@ pub(crate) fn diff(before: &Map<String, Value>, after: &Map<String, Value>) -> V
         .collect()
 }
 
-pub(crate) fn from_body(body: &Map<String, Value>) -> Vec<Value> {
+pub fn from_body(body: &Map<String, Value>) -> Vec<Value> {
     body.iter()
         .take(LIMIT)
         .map(|(field, value)| json!({ "field": field, "old": null, "new": scrub(field, value) }))

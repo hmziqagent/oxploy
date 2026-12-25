@@ -120,7 +120,7 @@ pub async fn audit_middleware_with_state(
     let routed = matched.is_some();
     let template = matched.unwrap_or_default();
     let path_segments = segments(&path);
-    let mutating = routed && !READ_METHODS.contains(&method);
+    let mutating = !READ_METHODS.contains(&method);
     let watched = mutating || sign_in_method(&borrowed(&template)).is_some();
     let ip = client_ip_from(peer_of(req.extensions()), req.headers()).map(|ip| ip.to_string());
     let user_agent = user_agent(req.headers());
@@ -129,7 +129,7 @@ pub async fn audit_middleware_with_state(
         .then(|| audit::target::of_route(&borrowed(&template), &borrowed(&path_segments)))
         .flatten();
     let before = snapshot(&state.db, target.as_ref()).await;
-    let (req, body) = if mutating { read_body(req).await } else { (req, None) };
+    let (req, body) = if mutating && routed { read_body(req).await } else { (req, None) };
 
     let trail = Arc::new(Mutex::new(Trail::default()));
     let response = audit::scope(trail.clone(), next.run(req)).await;
@@ -150,15 +150,14 @@ pub async fn audit_middleware_with_state(
         before,
         body,
     };
-    match WRITERS.clone().try_acquire_owned() {
-        Ok(permit) => {
-            let db = state.db.clone();
-            tokio::spawn(async move {
-                write(&db, seen, trail).await;
-                drop(permit);
-            });
-        }
-        Err(_) => tracing::warn!(path, "audit log is behind; an entry was dropped"),
+    if let Ok(permit) = WRITERS.clone().try_acquire_owned() {
+        let db = state.db.clone();
+        tokio::spawn(async move {
+            write(&db, seen, trail).await;
+            drop(permit);
+        });
+    } else {
+        tracing::warn!(path, "audit log is behind; an entry was dropped");
     }
     response
 }

@@ -2,7 +2,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Target {
+pub struct Target {
     table: &'static str,
     key: &'static str,
     pub id: String,
@@ -65,7 +65,7 @@ fn of_family(family: &str, id: &str) -> Option<Target> {
     })
 }
 
-pub(crate) fn of_route(template: &[&str], path: &[&str]) -> Option<Target> {
+pub fn of_route(template: &[&str], path: &[&str]) -> Option<Target> {
     let param = |at: usize| {
         template.get(at).filter(|s| s.starts_with('{')).and_then(|_| path.get(at)).copied()
     };
@@ -86,11 +86,11 @@ pub(crate) fn of_route(template: &[&str], path: &[&str]) -> Option<Target> {
 }
 
 impl Target {
-    pub(crate) fn family(family: &str, id: &str) -> Option<Self> {
+    pub fn family(family: &str, id: &str) -> Option<Self> {
         of_family(family, id)
     }
 
-    pub(crate) async fn load(&self, db: &DatabaseConnection) -> Option<Map<String, Value>> {
+    pub async fn load(&self, db: &DatabaseConnection) -> Option<Map<String, Value>> {
         let statement = Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             format!(
