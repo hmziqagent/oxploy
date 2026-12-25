@@ -38,6 +38,7 @@ async fn regenerate_writes_preview_and_auth_routes_for_the_new_proxy() {
         domain_id: Set(None),
         created_at: Set("2026-12-14T00:00:00Z".to_owned()),
         expires_at: Set(None),
+        docker_tag: Set(None),
     }
     .insert(db)
     .await

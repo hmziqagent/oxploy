@@ -414,6 +414,29 @@
 		},
 	);
 
+	const shareMountMut = useMutation(
+		(mount: Mount) =>
+			mountsApi.update(mount.id, { share_with_previews: !mount.share_with_previews }),
+		{ onSuccess: () => mountsQuery.refetch() },
+	);
+
+	let previewRef = $state("");
+
+	const createPreviewMut = useMutation(
+		(_v: void) =>
+			previewDeploymentApi.createFromRef(
+				serviceId,
+				app?.source_type === "docker" ? { tag: previewRef.trim() } : { branch: previewRef.trim() },
+			),
+		{
+			onSuccess: () => {
+				previewRef = "";
+				previewQuery.refetch();
+				deploymentsQuery.refetch();
+			},
+		},
+	);
+
 	const deleteMountMut = useMutation(
 		(mountId: string) => mountsApi.delete(mountId),
 		{ onSuccess: () => mountsQuery.refetch() },
@@ -2023,6 +2046,17 @@
 											</div>
 											<div class="flex items-center gap-2 mt-1">
 												<Badge variant="outline">{mount.mount_type}</Badge>
+												{#if mount.mount_type !== "bind"}
+													<label class="flex items-center gap-1 text-xs text-muted-foreground">
+														<input
+															type="checkbox"
+															checked={mount.share_with_previews}
+															disabled={shareMountMut.isPending}
+															onchange={() => shareMountMut.mutate(mount)}
+														/>
+														Share with production in previews
+													</label>
+												{/if}
 											</div>
 										</div>
 									</div>
@@ -2347,9 +2381,28 @@
 						<CardTitle class="text-base">Preview Deployments</CardTitle>
 					</CardHeader>
 					<CardContent>
+						<form
+							class="mb-4 flex items-center gap-2"
+							onsubmit={(event) => {
+								event.preventDefault();
+								if (previewRef.trim()) createPreviewMut.mutate();
+							}}
+						>
+							<Input
+								bind:value={previewRef}
+								aria-label={app?.source_type === "docker" ? "Image tag" : "Branch"}
+								placeholder={app?.source_type === "docker" ? "Image tag" : "Branch"}
+							/>
+							<Button type="submit" size="sm" disabled={!previewRef.trim() || createPreviewMut.isPending}>
+								Create preview
+							</Button>
+						</form>
+						{#if createPreviewMut.isError}
+							<p role="alert" class="mb-3 text-sm text-destructive">{createPreviewMut.error}</p>
+						{/if}
 						{#if previews.length === 0}
 							<p class="text-sm text-muted-foreground text-center py-8">
-								No preview deployments. Preview deployments are created automatically from pull requests.
+								No preview deployments. They are created from pull requests, or above.
 							</p>
 						{:else}
 							<div class="space-y-3">
@@ -2361,12 +2414,14 @@
 													<a href={preview.pull_request_url} target="_blank" rel="noopener" class="text-blue-600 hover:underline">
 														PR #{preview.pull_request_number}: {preview.pull_request_title}
 													</a>
-												{:else}
+												{:else if preview.pull_request_number}
 													PR #{preview.pull_request_number}: {preview.pull_request_title}
+												{:else}
+													{preview.pull_request_title}
 												{/if}
 											</p>
 											<p class="text-xs text-muted-foreground">
-												Branch: {preview.branch} · {formatDate(preview.created_at)}
+												{preview.docker_tag ? `Tag: ${preview.docker_tag}` : `Branch: ${preview.branch}`} · {formatDate(preview.created_at)}
 											</p>
 										</div>
 										<div class="flex items-center gap-2">

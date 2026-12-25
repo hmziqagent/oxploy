@@ -3161,6 +3161,12 @@ export const mountsApi = {
 			body: JSON.stringify(body),
 		}),
 
+	update: (id: string, body: Schema<"UpdateMountRequest">) =>
+		apiFetch<Mount>(`/mounts/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
 	delete: (id: string) =>
 		apiFetchRaw(`/mounts/${id}`, { method: "DELETE" }),
 };
@@ -3547,6 +3553,13 @@ export const previewDeploymentApi = {
 	// requires pull_request_comment_id (min 1) — serde would 422 without it.
 	create: (body: Schema<"CreatePreviewDeploymentRequest">) =>
 		apiFetch<PreviewDeployment>("/preview-deployments", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** A preview of a branch, or of an image tag for a Docker application. */
+	createFromRef: (appId: string, body: Schema<"CreatePreviewRequest">) =>
+		apiFetch<PreviewDeployment>(`/applications/${appId}/previews`, {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),

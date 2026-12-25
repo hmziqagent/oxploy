@@ -143,6 +143,7 @@ mod m20261225_000001_add_mfa_requirement;
 mod m20261225_000002_add_sso_identity_index;
 mod m20261225_000003_add_user_email_case_uniqueness;
 mod m20261225_000010_create_volume_backup_execution;
+mod m20261225_000040_add_preview_sources;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -287,6 +288,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000002_add_sso_identity_index::Migration),
             Box::new(m20261225_000003_add_user_email_case_uniqueness::Migration),
             Box::new(m20261225_000010_create_volume_backup_execution::Migration),
+            Box::new(m20261225_000040_add_preview_sources::Migration),
         ]
     }
 }

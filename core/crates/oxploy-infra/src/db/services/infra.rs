@@ -723,6 +723,7 @@ pub async fn create_mount(
         postgres_id: Set(None),
         redis_id: Set(None),
         engine_database_id: Set(None),
+        share_with_previews: Set(false),
     };
     model.insert(db).await
 }
@@ -763,6 +764,7 @@ pub struct MountCreateInput {
     pub volume_name: Option<String>,
     pub file_path: Option<String>,
     pub content: Option<String>,
+    pub share_with_previews: bool,
 }
 
 #[instrument(skip(db, input), fields(service_type = ?input.service_type))]
@@ -788,6 +790,7 @@ pub async fn create_mount_for_service(
         postgres_id: Set(input.postgres_id),
         redis_id: Set(input.redis_id),
         engine_database_id: Set(input.engine_database_id),
+        share_with_previews: Set(input.share_with_previews),
     };
     model.insert(db).await
 }
@@ -1200,6 +1203,7 @@ pub async fn create_preview_deployment<C: ConnectionTrait>(
         domain_id: Set(None),
         created_at: Set(now_rfc3339()),
         expires_at: Set(None),
+        docker_tag: Set(None),
     };
     model.insert(db).await
 }
@@ -1258,6 +1262,48 @@ pub async fn upsert_preview_deployment<C: ConnectionTrait>(
     }
     active.preview_status = Set(ApplicationStatus::Idle);
     active.update(db).await
+}
+
+/// Bring the preview of `branch`, or of the image tag `docker_tag`, that no
+/// pull request made to a new deploy, making it where there is none.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn upsert_ref_preview<C: ConnectionTrait>(
+    db: &C,
+    application_id: &str,
+    branch: &str,
+    docker_tag: Option<&str>,
+    app_name: String,
+) -> Result<preview_deployment::Model, DbErr> {
+    let mut query = preview_deployment::Entity::find()
+        .filter(preview_deployment::Column::ApplicationId.eq(application_id))
+        .filter(preview_deployment::Column::PullRequestNumber.eq(""))
+        .filter(preview_deployment::Column::Branch.eq(branch));
+    query = match docker_tag {
+        Some(tag) => query.filter(preview_deployment::Column::DockerTag.eq(tag)),
+        None => query.filter(preview_deployment::Column::DockerTag.is_null()),
+    };
+    if let Some(existing) = query.one(db).await? {
+        let mut active: preview_deployment::ActiveModel = existing.into();
+        active.preview_status = Set(ApplicationStatus::Idle);
+        return active.update(db).await;
+    }
+    let model = preview_deployment::ActiveModel {
+        preview_deployment_id: Set(generate_id()),
+        branch: Set(branch.to_owned()),
+        pull_request_id: Set(String::new()),
+        pull_request_number: Set(String::new()),
+        pull_request_url: Set(String::new()),
+        pull_request_title: Set(docker_tag.unwrap_or(branch).to_owned()),
+        pull_request_comment_id: Set(String::new()),
+        preview_status: Set(ApplicationStatus::Idle),
+        app_name: Set(app_name),
+        application_id: Set(application_id.to_owned()),
+        domain_id: Set(None),
+        created_at: Set(now_rfc3339()),
+        expires_at: Set(None),
+        docker_tag: Set(docker_tag.map(str::to_owned)),
+    };
+    model.insert(db).await
 }
 
 #[instrument(skip(db), fields(preview_deployment_id = %id))]

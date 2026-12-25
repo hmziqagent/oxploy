@@ -3303,6 +3303,9 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub redis_id: Option<String>,
         pub service_type: String,
+        #[doc = "Let previews use this volume or file itself, not a copy of their own."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub share_with_previews: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub volume_name: Option<String>,
     }
@@ -3527,6 +3530,20 @@ pub mod schemas {
         pub pull_request_number: String,
         pub pull_request_title: String,
         pub pull_request_url: String,
+    }
+
+    #[doc = "Request body for a preview made from a branch or from an image tag."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreatePreviewRequest {
+        #[doc = "The branch to build, for an application built from Git."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        #[doc = "A commit of the branch to build instead of its head."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub commit_sha: Option<String>,
+        #[doc = "The image tag to run, for a Docker application."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub tag: Option<String>,
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -7369,6 +7386,8 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub redis_id: Option<String>,
         pub service_type: String,
+        #[doc = "Whether previews use this volume or file itself, not a copy of their own."]
+        pub share_with_previews: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub volume_name: Option<String>,
     }
@@ -9125,6 +9144,9 @@ pub mod schemas {
         pub application_id: String,
         pub branch: String,
         pub created_at: String,
+        #[doc = "The image tag of a preview made from a tag."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub docker_tag: Option<String>,
         pub id: String,
         pub pull_request_id: String,
         pub pull_request_number: String,
@@ -13611,6 +13633,8 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub mount_path: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        pub share_with_previews: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         pub volume_name: Option<String>,
     }
 
@@ -17914,6 +17938,29 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostApplicationsByIdPreviews`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdPreviewsParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /applications/{id}/previews` `POST /applications/{id}/previews`"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostApplicationsByIdPreviews;
+    impl Operation for PostApplicationsByIdPreviews {
+        type Params = PostApplicationsByIdPreviewsParams;
+        type Query = ();
+        type Body = schemas::CreatePreviewRequest;
+        type Ok = schemas::PreviewDeployResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/previews";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }

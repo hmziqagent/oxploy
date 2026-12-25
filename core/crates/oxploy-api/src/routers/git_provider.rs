@@ -1377,29 +1377,6 @@ pub(crate) async fn spawn_matching_previews_with_filter(
             continue;
         }
 
-        let others = super::preview_deployment::other_previews_of(state, &app, pr_number).await?;
-        if let Some(limit) =
-            oxploy_domain::preview::preview_limit_reached(app.preview_limit, others)
-        {
-            tracing::info!(
-                application_id = %app.application_id,
-                pull_request_number = pr_number,
-                limit,
-                "pull request gets no preview: the preview limit is reached"
-            );
-            spawn
-                .comments
-                .push(oxploy_domain::preview::preview_limit_comment(&app.name, limit, others));
-            spawn.skipped.push((
-                "preview_limit",
-                app.name.clone(),
-                format!(
-                    "the application keeps at most {limit} preview(s) and {others} already stand"
-                ),
-            ));
-            continue;
-        }
-
         // An application with a `git` source on github.com clones through the
         // account asked of the pull request. Where none answered, its clone
         // would take no token, so nothing is queued, as a preview made by hand
@@ -1448,6 +1425,32 @@ pub(crate) async fn spawn_matching_previews_with_filter(
         // request is the one deployed again, under its id and its subdomain,
         // with the branch and the title of the push (PRV-011).
         let tx = state.db.begin().await?;
+        let number = pr_number.to_string();
+        if let Some((limit, others)) =
+            super::preview_deployment::preview_limit_under_lock(&tx, &app, |preview| {
+                preview.pull_request_number == number
+            })
+            .await?
+        {
+            tracing::info!(
+                application_id = %app.application_id,
+                pull_request_number = pr_number,
+                limit,
+                "pull request gets no preview: the preview limit is reached"
+            );
+            spawn
+                .comments
+                .push(oxploy_domain::preview::preview_limit_comment(&app.name, limit, others));
+            spawn.skipped.push((
+                "preview_limit",
+                app.name.clone(),
+                format!(
+                    "the application keeps at most {limit} preview(s) and {others} already stand"
+                ),
+            ));
+            continue;
+        }
+
         let preview = oxploy_infra::db::services::infra::upsert_preview_deployment(
             &tx,
             pr_branch.to_owned(),
@@ -1466,6 +1469,7 @@ pub(crate) async fn spawn_matching_previews_with_filter(
             pull_request_head: fork_head.as_ref().map(|_| pr_number),
             is_public_pull_request: from_fork && !fork.author_is_collaborator,
             github_id,
+            docker_image: None,
         };
         super::preview_deployment::queue_preview_deploy(
             &tx,
@@ -1479,7 +1483,8 @@ pub(crate) async fn spawn_matching_previews_with_filter(
         tx.commit().await?;
 
         let addresses =
-            super::preview_deployment::preview_addresses(state, &app, &subdomain, pr_number).await;
+            super::preview_deployment::preview_addresses(state, &app, &subdomain, Some(pr_number))
+                .await;
         started.push((app.name.clone(), addresses));
         spawn.previews.push(subdomain);
     }

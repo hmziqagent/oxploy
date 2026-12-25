@@ -531,6 +531,7 @@ async fn build_run(
         publish_directory: run.spec.publish_directory.clone(),
         log_path: run.log.clone(),
         registry_auth: run.registry_auth.clone(),
+        base_image_registries: Vec::new(),
         docker_context_path: run.spec.docker_context_path.clone(),
         is_static_spa: run.spec.is_static_spa,
         clean_cache: run.spec.clean_cache,

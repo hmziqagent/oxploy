@@ -17,7 +17,7 @@ use oxploy_domain::build_options::{
 };
 use oxploy_domain::types::BuildType;
 use oxploy_infra::docker::DockerClient;
-use oxploy_infra::docker::registry_auth::normalize_registry_address;
+use oxploy_infra::docker::registry_auth::{normalize_registry_address, registry_serves_image};
 
 use crate::JobError;
 use crate::cancel::CancelScope;
@@ -25,6 +25,8 @@ use crate::deploy::append_log;
 use crate::deploy::{BuildContext, RegistryAuth};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+
+use oxploy_infra::git::contain::{contain_in_clone, inside_repo};
 use std::process::{Output, Stdio};
 
 // ---------------------------------------------------------------------------
@@ -129,9 +131,8 @@ async fn build_dockerfile(
     let build_args = resolve_effective_build_args(ctx);
     let secrets = parse_build_secrets(&ctx.build_secrets);
 
-    let context_path = resolve_docker_context_path(ctx, build_dir.to_string_lossy().as_ref());
-    let dockerfile_rel = ctx.dockerfile.as_deref().unwrap_or("Dockerfile");
-    let source_dockerfile = Path::new(&context_path).join(dockerfile_rel);
+    let context_path = resolve_docker_context_path(ctx, build_dir.to_string_lossy().as_ref())?;
+    let source_dockerfile = contained_dockerfile(ctx, build_dir, &context_path)?;
 
     let injected_dir = if ctx.inject_build_args_to_dockerfile && !build_args.is_empty() {
         prepare_injected_dockerfile(ctx, &source_dockerfile, &build_args, cancel).await?
@@ -153,7 +154,7 @@ async fn build_dockerfile(
         &secrets,
         build_dir.to_string_lossy().as_ref(),
         injected_file.as_deref(),
-    );
+    )?;
     let args = if ctx.is_multi_platform() { buildx_args(ctx, args) } else { args };
     debug_log(ctx, &format!("docker {}", redact_cli_args(&args))).await;
 
@@ -161,22 +162,20 @@ async fn build_dockerfile(
     // temporary CLI config dir so base images can be pulled from private
     // registries. The login targets the same daemon (DOCKER_HOST) as the
     // client. `None` when no registry auth is configured.
-    let auth_session = match cli_registry_login(
-        docker,
-        ctx.registry_auth.as_ref().filter(|ra| ra.is_valid()),
-        &ctx.deployment_id,
-        cancel,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(e) => {
-            if let Some(dir) = &injected_dir {
-                let _ = tokio::fs::remove_dir_all(dir).await;
+    let dockerfile_text = tokio::fs::read_to_string(&source_dockerfile).await.unwrap_or_default();
+    let images = base_images(&dockerfile_text, &build_args);
+    let auth_session =
+        match cli_registry_login(docker, &logins_for(ctx, &images), &ctx.deployment_id, cancel)
+            .await
+        {
+            Ok(session) => session,
+            Err(e) => {
+                if let Some(dir) = &injected_dir {
+                    let _ = tokio::fs::remove_dir_all(dir).await;
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
-    };
+        };
 
     // Secrets are exposed to BuildKit as environment variables referenced
     // by `--secret id=...,env=...` (same mechanism as upstream docker-file.ts).
@@ -219,6 +218,95 @@ async fn build_dockerfile(
     Ok(BuildOutput { image_tag: tag.clone(), size_bytes: None })
 }
 
+fn base_images(dockerfile: &str, build_args: &HashMap<String, String>) -> Vec<String> {
+    let mut defaults: HashMap<String, String> = HashMap::new();
+    let mut stages: Vec<String> = Vec::new();
+    let mut images = Vec::new();
+    let mut seen_from = false;
+    for line in dockerfile.lines().map(str::trim) {
+        let mut words = line.split_whitespace();
+        let Some(instruction) = words.next() else { continue };
+        if instruction.eq_ignore_ascii_case("ARG") && !seen_from {
+            for word in words {
+                if let Some((name, value)) = word.split_once('=') {
+                    let value = value.trim_matches(|c| c == '"' || c == '\'');
+                    defaults.insert(name.to_owned(), expand_args(value, build_args, &defaults));
+                }
+            }
+        } else if instruction.eq_ignore_ascii_case("FROM") {
+            seen_from = true;
+            let mut words = words.filter(|word| !word.starts_with("--"));
+            let Some(image) = words.next() else { continue };
+            let image = expand_args(image, build_args, &defaults);
+            if !stages.contains(&image.to_ascii_lowercase()) && image != "scratch" {
+                images.push(image);
+            }
+            if words.next().is_some_and(|word| word.eq_ignore_ascii_case("AS"))
+                && let Some(stage) = words.next()
+            {
+                stages.push(stage.to_ascii_lowercase());
+            }
+        } else if instruction.eq_ignore_ascii_case("COPY") {
+            for word in words {
+                if let Some(source) = word.strip_prefix("--from=")
+                    && !stages.contains(&source.to_ascii_lowercase())
+                    && source.parse::<usize>().is_err()
+                {
+                    images.push(expand_args(source, build_args, &defaults));
+                }
+            }
+        }
+    }
+    images
+}
+
+fn expand_args(
+    text: &str,
+    build_args: &HashMap<String, String>,
+    defaults: &HashMap<String, String>,
+) -> String {
+    let lookup = |name: &str| build_args.get(name).or_else(|| defaults.get(name)).cloned();
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(braced) = rest.strip_prefix('{')
+            && let Some(end) = braced.find('}')
+        {
+            let inner = &braced[..end];
+            let (name, fallback) = inner.split_once(":-").unwrap_or((inner, ""));
+            out.push_str(&lookup(name).unwrap_or_else(|| fallback.to_owned()));
+            rest = &braced[end + 1..];
+        } else {
+            let end =
+                rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            out.push_str(&lookup(&rest[..end]).unwrap_or_default());
+            rest = &rest[end..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn logins_for<'a>(ctx: &'a BuildContext, images: &[String]) -> Vec<&'a RegistryAuth> {
+    let mut logins: Vec<&RegistryAuth> =
+        ctx.registry_auth.iter().filter(|ra| ra.is_valid()).collect();
+    for image in images {
+        let found = ctx
+            .base_image_registries
+            .iter()
+            .find(|ra| ra.is_valid() && registry_serves_image(&ra.registry_url, image));
+        if let Some(found) = found {
+            let host = normalize_registry_address(&found.registry_url);
+            if !logins.iter().any(|ra| normalize_registry_address(&ra.registry_url) == host) {
+                logins.push(found);
+            }
+        }
+    }
+    logins
+}
+
 /// Turn the `docker build` arguments of a Dockerfile or static build into
 /// those of the `docker buildx build` that builds for several platforms
 /// (BLD-019) and pushes as it builds.
@@ -244,10 +332,40 @@ fn buildx_args(ctx: &BuildContext, args: Vec<String>) -> Vec<String> {
 }
 
 /// Resolve the Docker build context path relative to `build_dir`.
-fn resolve_docker_context_path(ctx: &BuildContext, build_dir: &str) -> String {
-    ctx.docker_context_path.clone().filter(|p| !p.is_empty()).map_or_else(
-        || build_dir.to_owned(),
-        |p| std::path::Path::new(build_dir).join(p).to_string_lossy().into_owned(),
+fn resolve_docker_context_path(ctx: &BuildContext, build_dir: &str) -> Result<String, JobError> {
+    let Some(raw) = ctx.docker_context_path.as_deref().filter(|p| !p.is_empty()) else {
+        return Ok(build_dir.to_owned());
+    };
+    let context = contained(
+        &clone_root(ctx, Path::new(build_dir)),
+        Path::new(build_dir),
+        "context path",
+        raw,
+    )?;
+    Ok(context.to_string_lossy().into_owned())
+}
+
+fn clone_root(ctx: &BuildContext, build_dir: &Path) -> PathBuf {
+    let clone = crate::deploy::build_dir_for(&ctx.deployment_id);
+    if build_dir.starts_with(&clone) { clone } else { build_dir.to_path_buf() }
+}
+
+fn contained(root: &Path, base: &Path, what: &str, raw: &str) -> Result<PathBuf, JobError> {
+    contain_in_clone(root, base, raw).map_err(|_| {
+        JobError::BuildFailed(format!("{what} must stay inside the repository: {raw}"))
+    })
+}
+
+fn contained_dockerfile(
+    ctx: &BuildContext,
+    build_dir: &Path,
+    context_path: &str,
+) -> Result<PathBuf, JobError> {
+    contained(
+        &clone_root(ctx, build_dir),
+        Path::new(context_path),
+        "Dockerfile path",
+        ctx.dockerfile.as_deref().unwrap_or("Dockerfile"),
     )
 }
 
@@ -296,14 +414,15 @@ async fn prepare_injected_dockerfile(
 
 /// Build the `docker build` argument vector for a Dockerfile build
 /// (pure — unit tested case-for-case per apps-builds task 5).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
 fn dockerfile_build_args(
     ctx: &BuildContext,
     build_args: &HashMap<String, String>,
     secrets: &[(String, String)],
     build_dir: &str,
 ) -> Vec<String> {
-    dockerfile_build_args_with_file(ctx, build_args, secrets, build_dir, None)
+    dockerfile_build_args_with_file(ctx, build_args, secrets, build_dir, None).unwrap()
 }
 
 /// Build the `docker build` argument vector, optionally overriding the `-f`
@@ -314,16 +433,17 @@ fn dockerfile_build_args_with_file(
     secrets: &[(String, String)],
     build_dir: &str,
     dockerfile_override: Option<&Path>,
-) -> Vec<String> {
-    let dockerfile = ctx.dockerfile.clone().unwrap_or_else(|| "Dockerfile".to_owned());
+) -> Result<Vec<String>, JobError> {
     // The build context honors dockerContextPath when set (relative to the
     // repo/build dir); the Dockerfile path itself stays relative to the
     // context root unless overridden by an injected temp file.
-    let context_path = resolve_docker_context_path(ctx, build_dir);
-    let dockerfile_path = dockerfile_override.map_or_else(
-        || std::path::Path::new(&context_path).join(&dockerfile).to_string_lossy().into_owned(),
-        |path| path.to_string_lossy().into_owned(),
-    );
+    let context_path = resolve_docker_context_path(ctx, build_dir)?;
+    let dockerfile_path = match dockerfile_override {
+        Some(path) => path.to_path_buf(),
+        None => contained_dockerfile(ctx, Path::new(build_dir), &context_path)?,
+    }
+    .to_string_lossy()
+    .into_owned();
 
     let mut args = vec![
         "build".to_owned(),
@@ -363,7 +483,7 @@ fn dockerfile_build_args_with_file(
     }
 
     args.push(context_path);
-    args
+    Ok(args)
 }
 
 /// Parse build secrets (JSON-encoded `Vec<(String, String)>` or JSON array
@@ -411,7 +531,7 @@ async fn write_context_env_file(ctx: &BuildContext) -> Result<(), JobError> {
         let value = &ctx.env_vars[&key];
         let _ = writeln!(content, "{key}={value}");
     }
-    let path = ctx.build_dir.join(".env");
+    let path = contained(&clone_root(ctx, &ctx.build_dir), &ctx.build_dir, "env file", ".env")?;
     tokio::fs::write(&path, content).await.map_err(JobError::Io)?;
     info!(path = %path.display(), "wrote .env into build context");
     Ok(())
@@ -449,13 +569,82 @@ async fn run_docker_build_command(
     if let Some(dir) = auth_config_dir {
         command.arg("--config").arg(dir);
     }
-    command.args(args);
+    let record = passes_secrets(args)
+        .then(|| format!("oxploy-{}", ulid::Ulid::new().to_string().to_ascii_lowercase()));
+    command.args(record.as_ref().map_or_else(|| args.to_vec(), |name| with_build_name(args, name)));
     for (name, value) in secrets {
         command.env(name, value);
     }
     command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    cancel.run(&mut command).await
+    let output = cancel.run(&mut command).await;
+    if let Some(name) = record {
+        forget_build_record(docker, auth_config_dir, &name).await;
+    }
+    output
 }
+
+fn passes_secrets(args: &[String]) -> bool {
+    args.windows(2).any(|pair| {
+        pair[0] == "--secret"
+            || (pair[0] == "--build-arg" && !pair[1].starts_with("SOURCE_COMMIT="))
+    })
+}
+
+fn with_build_name(args: &[String], name: &str) -> Vec<String> {
+    let mut args = args.to_vec();
+    let context = args.len().saturating_sub(1);
+    args.splice(
+        context..context,
+        ["--build-arg".to_owned(), format!("BUILDKIT_BUILD_NAME={name}")],
+    );
+    args
+}
+
+fn build_records(listing: &str, name: &str) -> Vec<String> {
+    listing
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|record| {
+            ["name", "Name"]
+                .iter()
+                .any(|key| record[key].as_str().is_some_and(|value| value.contains(name)))
+        })
+        .filter_map(|record| {
+            let reference = record["ref"].as_str().or_else(|| record["ID"].as_str())?;
+            Some(reference.rsplit('/').next().unwrap_or(reference).to_owned())
+        })
+        .collect()
+}
+
+async fn forget_build_record(docker: &DockerClient, config_dir: Option<&Path>, name: &str) {
+    let buildx = |arguments: &[&str]| {
+        let mut command = docker.cli_command();
+        if let Some(dir) = config_dir {
+            command.arg("--config").arg(dir);
+        }
+        command.args(["buildx", "history"]).args(arguments).kill_on_drop(true);
+        command
+    };
+    for _ in 0..BUILD_RECORD_TRIES {
+        let listed = buildx(&["ls", "--no-trunc", "--format", "json"]).output().await;
+        let records = match listed {
+            Ok(output) if output.status.success() => {
+                build_records(&String::from_utf8_lossy(&output.stdout), name)
+            }
+            _ => break,
+        };
+        if !records.is_empty() {
+            let mut remove = buildx(&["rm"]);
+            if remove.args(&records).output().await.is_ok_and(|output| output.status.success()) {
+                return;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    warn!(build = name, "the history record of a build with secrets was not deleted");
+}
+
+const BUILD_RECORD_TRIES: usize = 5;
 
 /// Log into the registry via the `docker` CLI using a directory named after
 /// the deployment under the temp dir (judge apps-builds round 8, finding 2;
@@ -481,17 +670,22 @@ async fn run_docker_build_command(
 /// login cannot run or fails.
 async fn cli_registry_login(
     docker: &DockerClient,
-    registry_auth: Option<&RegistryAuth>,
+    registries: &[&RegistryAuth],
     deployment_id: &str,
     cancel: &CancelScope,
-) -> Result<Option<(std::path::PathBuf, String)>, JobError> {
+) -> Result<Option<(std::path::PathBuf, Vec<String>)>, JobError> {
     use tokio::io::AsyncWriteExt;
-    let Some(ra) = registry_auth else { return Ok(None) };
-    crate::redact::lock(&ra.password);
-
-    let host = normalize_registry_address(&ra.registry_url);
-    if host.is_empty() {
-        return Err(JobError::BuildFailed("registry URL is empty".to_owned()));
+    if registries.is_empty() {
+        return Ok(None);
+    }
+    let mut logins = Vec::with_capacity(registries.len());
+    for ra in registries {
+        crate::redact::lock(&ra.password);
+        let host = normalize_registry_address(&ra.registry_url);
+        if host.is_empty() {
+            return Err(JobError::BuildFailed("registry URL is empty".to_owned()));
+        }
+        logins.push((*ra, host));
     }
 
     let config_dir = crate::deploy::registry_dir_for(deployment_id);
@@ -512,65 +706,75 @@ async fn cli_registry_login(
     }
     tokio::fs::DirBuilder::new().mode(0o700).create(&config_dir).await.map_err(JobError::Io)?;
 
-    let mut command = docker.cli_command();
-    command
-        .arg("--config")
-        .arg(&config_dir)
-        .arg("login")
-        .arg(&host)
-        .arg("-u")
-        .arg(&ra.username)
-        .arg("--password-stdin")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut process = match cancel.spawn(&mut command) {
-        Ok(process) => process,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&config_dir);
-            return Err(e);
+    let mut hosts = Vec::with_capacity(logins.len());
+    for (ra, host) in logins {
+        let mut command = docker.cli_command();
+        command
+            .arg("--config")
+            .arg(&config_dir)
+            .arg("login")
+            .arg(&host)
+            .arg("-u")
+            .arg(&ra.username)
+            .arg("--password-stdin")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut process = match cancel.spawn(&mut command) {
+            Ok(process) => process,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&config_dir);
+                return Err(e);
+            }
+        };
+
+        if let Some(mut stdin) = process.child_mut().stdin.take() {
+            // Write the password and drop stdin to close it so login proceeds.
+            let _ = stdin.write_all(ra.password.as_bytes()).await;
         }
-    };
 
-    if let Some(mut stdin) = process.child_mut().stdin.take() {
-        // Write the password and drop stdin to close it so login proceeds.
-        let _ = stdin.write_all(ra.password.as_bytes()).await;
+        let output = process
+            .wait_with_output()
+            .await
+            .map_err(|e| JobError::BuildFailed(format!("failed to run docker login: {e}")))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let _ = std::fs::remove_dir_all(&config_dir);
+            return Err(JobError::BuildFailed(format!(
+                "docker login to {host} failed: {}",
+                ra.redact(&stderr)
+            )));
+        }
+        info!(registry = %host, "docker registry login succeeded");
+        hosts.push(host);
     }
 
-    let output = process
-        .wait_with_output()
-        .await
-        .map_err(|e| JobError::BuildFailed(format!("failed to run docker login: {e}")))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let _ = std::fs::remove_dir_all(&config_dir);
-        return Err(JobError::BuildFailed(format!(
-            "docker login to {host} failed: {}",
-            ra.redact(&stderr)
-        )));
-    }
-
-    info!(registry = %host, "docker registry login succeeded");
-    Ok(Some((config_dir, host)))
+    Ok(Some((config_dir, hosts)))
 }
 
 /// Best-effort registry logout and cleanup of the temporary CLI config dir.
-async fn cli_registry_logout(docker: &DockerClient, config_dir: &std::path::Path, host: &str) {
-    let output = docker
-        .cli_command()
-        .arg("--config")
-        .arg(config_dir)
-        .arg("logout")
-        .arg(host)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await;
-    if let Ok(out) = &output
-        && !out.status.success()
-    {
-        tracing::debug!("registry logout failed (non-fatal)");
+async fn cli_registry_logout(
+    docker: &DockerClient,
+    config_dir: &std::path::Path,
+    hosts: &[String],
+) {
+    for host in hosts {
+        let output = docker
+            .cli_command()
+            .arg("--config")
+            .arg(config_dir)
+            .arg("logout")
+            .arg(host)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .await;
+        if let Ok(out) = &output
+            && !out.status.success()
+        {
+            tracing::debug!("registry logout failed (non-fatal)");
+        }
     }
     let _ = tokio::fs::remove_dir_all(config_dir).await;
 }
@@ -606,13 +810,8 @@ async fn build_nixpacks(
     let args = nixpacks_build_args(ctx, &effective_env);
     debug_log(ctx, &format!("nixpacks {}", redact_cli_args(&args))).await;
 
-    let auth_session = cli_registry_login(
-        docker,
-        ctx.registry_auth.as_ref().filter(|ra| ra.is_valid()),
-        &ctx.deployment_id,
-        cancel,
-    )
-    .await?;
+    let auth_session =
+        cli_registry_login(docker, &logins_for(ctx, &[]), &ctx.deployment_id, cancel).await?;
 
     let mut command = tokio::process::Command::new("nixpacks");
     // Nixpacks shells out to `docker` itself — export the client's
@@ -648,8 +847,13 @@ async fn build_nixpacks(
     // Two-phase build: when a publish directory is configured, the app
     // itself is only a build step — serve the emitted static output with
     // the static-nginx builder (upstream utils/builders/nixpacks.ts).
-    if let Some(ref publish) = ctx.publish_directory.as_deref().filter(|p| !p.is_empty()) {
-        let publish_dir = ctx.build_dir.join(publish);
+    if let Some(publish) = ctx.publish_directory.as_deref().filter(|p| !p.is_empty()) {
+        let publish_dir = contained(
+            &clone_root(ctx, &ctx.build_dir),
+            &ctx.build_dir,
+            "publish directory",
+            publish,
+        )?;
         if publish_dir.is_dir() {
             info!(publish_dir = %publish_dir.display(), "building static output from publish directory");
             let static_ctx = BuildContext {
@@ -666,6 +870,7 @@ async fn build_nixpacks(
                 publish_directory: None,
                 log_path: ctx.log_path.clone(),
                 registry_auth: ctx.registry_auth.clone(),
+                base_image_registries: ctx.base_image_registries.clone(),
                 docker_context_path: None,
                 is_static_spa: ctx.is_static_spa,
                 clean_cache: ctx.clean_cache,
@@ -813,8 +1018,20 @@ async fn build_static(
         .map_err(|e| JobError::BuildFailed(e.message))?;
 
     let server_kind = classify_static_image(&static_image);
-    let publish_dir =
+    let publish_raw =
         ctx.publish_directory.as_deref().filter(|p| !p.trim().is_empty()).unwrap_or(".");
+    let publish_relative = inside_repo("", publish_raw).map_err(|_| {
+        JobError::BuildFailed(format!(
+            "publish directory must stay inside the repository: {publish_raw}"
+        ))
+    })?;
+    contained(
+        &clone_root(ctx, &ctx.build_dir),
+        &ctx.build_dir,
+        "publish directory",
+        &publish_relative,
+    )?;
+    let publish_dir = if publish_relative.is_empty() { "." } else { publish_relative.as_str() };
     let (dockerfile_content, extra_config) = static_build_files(
         publish_dir,
         &static_image,
@@ -824,11 +1041,12 @@ async fn build_static(
     );
 
     let build_dir = &ctx.build_dir;
-    let dockerfile_path = build_dir.join(STATIC_DOCKERFILE_NAME);
+    let dockerfile_path =
+        contained(build_dir, build_dir, "generated Dockerfile", STATIC_DOCKERFILE_NAME)?;
     tokio::fs::write(&dockerfile_path, &dockerfile_content).await.map_err(JobError::Io)?;
 
     let extra_config_path = if let Some((name, content)) = extra_config {
-        let path = build_dir.join(name);
+        let path = contained(build_dir, build_dir, "generated server configuration", name)?;
         if let Err(e) = tokio::fs::write(&path, content).await {
             let _ = tokio::fs::remove_file(&dockerfile_path).await;
             return Err(JobError::Io(e));
@@ -864,7 +1082,7 @@ async fn build_static(
 
     let auth_session = match cli_registry_login(
         docker,
-        ctx.registry_auth.as_ref().filter(|ra| ra.is_valid()),
+        &logins_for(ctx, std::slice::from_ref(&static_image)),
         &ctx.deployment_id,
         cancel,
     )
@@ -1634,6 +1852,30 @@ pub fn generate_image_tag_with_prefix(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::print_stderr)]
 mod tests {
+    #[test]
+    fn base_images_are_read_with_their_arguments_and_without_stages() {
+        let dockerfile = "ARG REGISTRY=ghcr.io\nARG TAG\nFROM ${REGISTRY}/a/base:${TAG:-1} AS build\nFROM --platform=linux/amd64 $OTHER/run\nCOPY --from=build /a /a\nCOPY --from=quay.io/x/y /b /b\nFROM build\nFROM scratch\n";
+        let args =
+            std::collections::HashMap::from([("OTHER".to_owned(), "reg.example".to_owned())]);
+        assert_eq!(
+            super::base_images(dockerfile, &args),
+            ["ghcr.io/a/base:1", "reg.example/run", "quay.io/x/y"]
+        );
+    }
+
+    #[test]
+    fn a_build_with_secrets_is_named_and_its_record_is_found() {
+        let args: Vec<String> =
+            ["build", "--build-arg", "TOKEN=x", "."].map(str::to_owned).to_vec();
+        assert!(super::passes_secrets(&args));
+        assert!(!super::passes_secrets(&["build".to_owned(), ".".to_owned()]));
+        let named = super::with_build_name(&args, "oxploy-1");
+        assert_eq!(named[named.len() - 2], "BUILDKIT_BUILD_NAME=oxploy-1");
+        assert_eq!(named.last().map(String::as_str), Some("."));
+        let listing = "{\"ref\":\"default/default/abc\",\"name\":\"oxploy-1\"}\n{\"ref\":\"default/default/def\",\"name\":\"other\"}\n";
+        assert_eq!(super::build_records(listing, "oxploy-1"), ["abc"]);
+    }
+
     use super::*;
 
     #[test]
@@ -1753,6 +1995,7 @@ mod tests {
             publish_directory: None,
             log_path: None,
             registry_auth: None,
+            base_image_registries: Vec::new(),
             docker_context_path: None,
             is_static_spa: false,
             clean_cache: false,

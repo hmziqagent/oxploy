@@ -100,6 +100,7 @@ pub mod proxy_ops;
 pub mod proxy_sync;
 pub mod redirects;
 pub mod registry;
+pub(crate) mod repo_paths;
 pub mod repository_detect;
 pub mod repository_file;
 pub mod resources;
@@ -1088,6 +1089,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/adopt", post(adopt::adopt_container))
         .route("/applications/image-update/run", post(image_update::run_now))
         .route("/applications/{id}/preview-deploy", post(preview_deployment::preview_deploy))
+        .route("/applications/{id}/previews", post(preview_deployment::create_preview))
         .route(
             "/applications/{id}/preview-deploy/{preview_id}",
             delete(preview_deployment::destroy_preview_deploy),

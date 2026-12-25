@@ -2046,6 +2046,8 @@ export interface components {
 			"postgres_id"?: string | null;
 			"redis_id"?: string | null;
 			"service_type": string;
+			/** Let previews use this volume or file itself, not a copy of their own. */
+			"share_with_previews"?: boolean;
 			"volume_name"?: string | null;
 		};
 		"CreateNetworkRequest": {
@@ -2183,6 +2185,14 @@ export interface components {
 			"pull_request_number": string;
 			"pull_request_title": string;
 			"pull_request_url": string;
+		};
+		"CreatePreviewRequest": {
+			/** The branch to build, for an application built from Git. */
+			"branch"?: string | null;
+			/** A commit of the branch to build instead of its head. */
+			"commit_sha"?: string | null;
+			/** The image tag to run, for a Docker application. */
+			"tag"?: string | null;
 		};
 		"CreateProcedureRequest": {
 			"description"?: string | null;
@@ -4699,6 +4709,8 @@ export interface components {
 			"postgres_id"?: string | null;
 			"redis_id"?: string | null;
 			"service_type": string;
+			/** Whether previews use this volume or file itself, not a copy of their own. */
+			"share_with_previews": boolean;
 			"volume_name"?: string | null;
 		};
 		"MoveApplicationRequest": {
@@ -5381,7 +5393,7 @@ export interface components {
 		};
 		"PaginatedResponse_MountResponse": {
 			/** The items on this page. */
-			"data": ({ "application_id"?: string | null; "compose_id"?: string | null; "content"?: string | null; "engine_database_id"?: string | null; "file_path"?: string | null; "host_path"?: string | null; "id": string; "libsql_id"?: string | null; "mariadb_id"?: string | null; "mongo_id"?: string | null; "mount_path": string; "mount_type": string; "mysql_id"?: string | null; "postgres_id"?: string | null; "redis_id"?: string | null; "service_type": string; "volume_name"?: string | null })[];
+			"data": ({ "application_id"?: string | null; "compose_id"?: string | null; "content"?: string | null; "engine_database_id"?: string | null; "file_path"?: string | null; "host_path"?: string | null; "id": string; "libsql_id"?: string | null; "mariadb_id"?: string | null; "mongo_id"?: string | null; "mount_path": string; "mount_type": string; "mysql_id"?: string | null; "postgres_id"?: string | null; "redis_id"?: string | null; "service_type": string; "share_with_previews": boolean; "volume_name"?: string | null })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5441,7 +5453,7 @@ export interface components {
 		};
 		"PaginatedResponse_PreviewDeploymentResponse": {
 			/** The items on this page. */
-			"data": { "app_name": string; "application_id": string; "branch": string; "created_at": string; "id": string; "pull_request_id": string; "pull_request_number": string; "pull_request_title": string; "pull_request_url": string; "status": string }[];
+			"data": ({ "app_name": string; "application_id": string; "branch": string; "created_at": string; "docker_tag"?: string | null; "id": string; "pull_request_id": string; "pull_request_number": string; "pull_request_title": string; "pull_request_url": string; "status": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5996,6 +6008,8 @@ export interface components {
 			"application_id": string;
 			"branch": string;
 			"created_at": string;
+			/** The image tag of a preview made from a tag. */
+			"docker_tag"?: string | null;
 			"id": string;
 			"pull_request_id": string;
 			"pull_request_number": string;
@@ -8755,6 +8769,7 @@ export interface components {
 			"file_path"?: string | null;
 			"host_path"?: string | null;
 			"mount_path"?: string | null;
+			"share_with_previews"?: boolean | null;
 			"volume_name"?: string | null;
 		};
 		"UpdateNodeRequest": {
@@ -9777,6 +9792,7 @@ export const operations: Record<string, Operation> = {
 	"post /applications/{id}/preview-deploy": { request: "PreviewDeployRequest", response: "PreviewDeployResponse" },
 	"delete /applications/{id}/preview-deploy/{preview_id}": { request: null, response: null },
 	"post /applications/{id}/preview-deploy/{preview_id}/redeploy": { request: null, response: null },
+	"post /applications/{id}/previews": { request: "CreatePreviewRequest", response: "PreviewDeployResponse" },
 	"post /applications/{id}/redeploy": { request: null, response: "ApplicationDeployResponse" },
 	"post /applications/{id}/refresh-token": { request: null, response: "RefreshTokenResponse" },
 	"post /applications/{id}/reload": { request: null, response: "ApplicationServersResponse" },

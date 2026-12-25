@@ -151,6 +151,7 @@ pub async fn create_group(
     if existing.is_some() {
         return Err(ApiError::Conflict(format!("the project already has a group named {name:?}")));
     }
+    super::repo_paths::check_build_path("build_path", body.build_path.as_deref())?;
     let row = project_group::ActiveModel {
         id: Set(ulid::Ulid::new().to_string()),
         project_id: Set(id),
@@ -252,6 +253,7 @@ pub async fn update_group(
     if body.branch.is_some() {
         active.branch = Set(valid_branch(body.branch.clone())?);
     }
+    super::repo_paths::check_build_path("build_path", body.build_path.as_deref())?;
     if body.build_path.is_some() {
         active.build_path = Set(body.build_path.clone().filter(|v| !v.trim().is_empty()));
     }

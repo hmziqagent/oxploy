@@ -1253,9 +1253,26 @@ pub async fn delete_compose(
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
     let delete_volumes = requested_delete_volumes(&params, &compose)?;
+    let stopping = super::application::cancel_deploys(
+        &state,
+        oxploy_jobs::queue::JobFilter {
+            compose_id: Some(compose.compose_id.as_str()),
+            kinds: &[oxploy_infra::db::entities::enums::JobKind::ComposeDeploy],
+            ..Default::default()
+        },
+    )
+    .await?;
     remove_compose_artifacts(&state, &compose, delete_volumes).await?;
 
     oxploy_infra::db::services::core::delete_compose(&state.db, &id).await?;
+    if stopping && let Err(error) = remove_compose_artifacts(&state, &compose, delete_volumes).await
+    {
+        tracing::warn!(
+            compose_id = %id,
+            error = %crate::routers::git_provider::detail_of(&error),
+            "a deploy that was still running may have left the stack behind"
+        );
+    }
     Ok(Json(OperationOkResponse { ok: true }))
 }
 
@@ -1658,7 +1675,7 @@ async fn merged_compose_source(
         let content = match file_mount_content(&mounts, rel) {
             Some(content) => content,
             None => match dir {
-                Some(dir) => tokio::fs::read_to_string(dir.join(rel)).await.map_err(|e| {
+                Some(dir) => oxploy_infra::git::contain::read_contained(dir, rel).await.map_err(|e| {
                     super::field_validation_error(
                         "compose_files",
                         format!(
@@ -1751,7 +1768,7 @@ pub(crate) async fn deployable_compose(
     let rel = compose_file_rel(compose);
     validate_compose_path(&rel)?;
     let clone = clone_compose_repository(state, compose).await?;
-    let source = match tokio::fs::read_to_string(clone.join(&rel)).await {
+    let source = match oxploy_infra::git::contain::read_contained(&clone, &rel).await {
         Ok(source) => merged_compose_source(state, compose, source, Some(clone.as_path())).await,
         Err(e) => Err(super::field_validation_error(
             "compose_path",
@@ -3282,7 +3299,8 @@ fn commit_edit_and_push(
     git::clone_repository(&spec.repo_url, work_dir, &spec.auth, &spec.options).map_err(|e| {
         ApiError::Upstream(format!("the repository of the compose cannot be cloned: {e}"))
     })?;
-    let file = work_dir.join(path);
+    let file = oxploy_infra::git::contain::contain_in_clone(work_dir, work_dir, path)
+        .map_err(|_| ApiError::BadRequest(format!("{path} leads out of the repository")))?;
     let written = file
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -4069,7 +4087,9 @@ pub async fn get_converted_compose(
     let rel = deployed_compose_file(&compose);
     let deployed = match oxploy_jobs::compose_builder::ensure_relative_path(&rel)
         .ok()
-        .map(|()| compose_dir.join(&rel))
+        .and_then(|()| {
+            oxploy_infra::git::contain::contain_in_clone(&compose_dir, &compose_dir, &rel).ok()
+        })
         .filter(|path| path.exists())
     {
         Some(path) => match tokio::fs::read_to_string(&path).await {
@@ -5206,6 +5226,7 @@ async fn persist_template_records(
             file_path: Set(Some(mount.file_path.clone())),
             content: Set(Some(mount.content.clone())),
             service_type: Set(ServiceType::Compose),
+            share_with_previews: sea_orm::Set(false),
             mount_path: Set(mount.file_path.clone()),
             compose_id: Set(Some(compose_id.to_owned())),
             ..Default::default()
