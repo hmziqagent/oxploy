@@ -164,18 +164,15 @@ async fn build_dockerfile(
     // client. `None` when no registry auth is configured.
     let dockerfile_text = tokio::fs::read_to_string(&source_dockerfile).await.unwrap_or_default();
     let images = base_images(&dockerfile_text, &build_args);
-    let auth_session =
-        match cli_registry_login(docker, &logins_for(ctx, &images), &ctx.deployment_id, cancel)
-            .await
-        {
-            Ok(session) => session,
-            Err(e) => {
-                if let Some(dir) = &injected_dir {
-                    let _ = tokio::fs::remove_dir_all(dir).await;
-                }
-                return Err(e);
+    let auth_session = match cli_registry_login(docker, ctx, &images, cancel).await {
+        Ok(session) => session,
+        Err(e) => {
+            if let Some(dir) = &injected_dir {
+                let _ = tokio::fs::remove_dir_all(dir).await;
             }
-        };
+            return Err(e);
+        }
+    };
 
     // Secrets are exposed to BuildKit as environment variables referenced
     // by `--secret id=...,env=...` (same mechanism as upstream docker-file.ts).
@@ -670,11 +667,17 @@ const BUILD_RECORD_TRIES: usize = 5;
 /// login cannot run or fails.
 async fn cli_registry_login(
     docker: &DockerClient,
-    registries: &[&RegistryAuth],
-    deployment_id: &str,
+    ctx: &BuildContext,
+    images: &[String],
     cancel: &CancelScope,
 ) -> Result<Option<(std::path::PathBuf, Vec<String>)>, JobError> {
     use tokio::io::AsyncWriteExt;
+    let registries = logins_for(ctx, images);
+    let own = ctx
+        .registry_auth
+        .as_ref()
+        .filter(|ra| ra.is_valid())
+        .map(|ra| normalize_registry_address(&ra.registry_url));
     if registries.is_empty() {
         return Ok(None);
     }
@@ -685,10 +688,10 @@ async fn cli_registry_login(
         if host.is_empty() {
             return Err(JobError::BuildFailed("registry URL is empty".to_owned()));
         }
-        logins.push((*ra, host));
+        logins.push((ra, host));
     }
 
-    let config_dir = crate::deploy::registry_dir_for(deployment_id);
+    let config_dir = crate::deploy::registry_dir_for(&ctx.deployment_id);
     // Removed by the worker when the deploy ends, however it ends.
     cancel.temp_dir(config_dir.clone());
     // What a run of this deploy before left, whose worker died, goes first:
@@ -705,6 +708,9 @@ async fn cli_registry_login(
         }
     }
     tokio::fs::DirBuilder::new().mode(0o700).create(&config_dir).await.map_err(JobError::Io)?;
+    if let Some(host_dir) = host_docker_config_dir() {
+        copy_auths(&host_dir, &config_dir).await?;
+    }
 
     let mut hosts = Vec::with_capacity(logins.len());
     for (ra, host) in logins {
@@ -740,17 +746,56 @@ async fn cli_registry_login(
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            let failure = format!("docker login to {host} failed: {}", ra.redact(&stderr));
+            if own.as_ref() != Some(&host) {
+                append_log(
+                    &ctx.log_path,
+                    &format!(
+                        "Warning: {failure}. The registry only serves a base image, so the build \
+                         goes on without it"
+                    ),
+                )
+                .await;
+                continue;
+            }
             let _ = std::fs::remove_dir_all(&config_dir);
-            return Err(JobError::BuildFailed(format!(
-                "docker login to {host} failed: {}",
-                ra.redact(&stderr)
-            )));
+            return Err(JobError::BuildFailed(failure));
         }
         info!(registry = %host, "docker registry login succeeded");
         hosts.push(host);
     }
 
     Ok(Some((config_dir, hosts)))
+}
+
+fn host_docker_config_dir() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    set("DOCKER_CONFIG")
+        .map(PathBuf::from)
+        .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".docker")))
+}
+
+async fn copy_auths(host_dir: &Path, config_dir: &Path) -> Result<(), JobError> {
+    use tokio::io::AsyncWriteExt;
+    let Ok(text) = tokio::fs::read_to_string(host_dir.join("config.json")).await else {
+        return Ok(());
+    };
+    let Some(auths) = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|config| config.get("auths").cloned())
+    else {
+        return Ok(());
+    };
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(config_dir.join("config.json"))
+        .await
+        .map_err(JobError::Io)?;
+    let config = serde_json::json!({ "auths": auths }).to_string();
+    file.write_all(config.as_bytes()).await.map_err(JobError::Io)?;
+    file.flush().await.map_err(JobError::Io)
 }
 
 /// Best-effort registry logout and cleanup of the temporary CLI config dir.
@@ -810,8 +855,7 @@ async fn build_nixpacks(
     let args = nixpacks_build_args(ctx, &effective_env);
     debug_log(ctx, &format!("nixpacks {}", redact_cli_args(&args))).await;
 
-    let auth_session =
-        cli_registry_login(docker, &logins_for(ctx, &[]), &ctx.deployment_id, cancel).await?;
+    let auth_session = cli_registry_login(docker, ctx, &[], cancel).await?;
 
     let mut command = tokio::process::Command::new("nixpacks");
     // Nixpacks shells out to `docker` itself — export the client's
@@ -1080,23 +1124,17 @@ async fn build_static(
     debug_log(ctx, &format!("generated static Dockerfile:\n{dockerfile_content}")).await;
     debug_log(ctx, &format!("docker {}", redact_cli_args(&args))).await;
 
-    let auth_session = match cli_registry_login(
-        docker,
-        &logins_for(ctx, std::slice::from_ref(&static_image)),
-        &ctx.deployment_id,
-        cancel,
-    )
-    .await
-    {
-        Ok(session) => session,
-        Err(e) => {
-            let _ = tokio::fs::remove_file(&dockerfile_path).await;
-            if let Some(ref cfg_path) = extra_config_path {
-                let _ = tokio::fs::remove_file(cfg_path).await;
+    let auth_session =
+        match cli_registry_login(docker, ctx, std::slice::from_ref(&static_image), cancel).await {
+            Ok(session) => session,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&dockerfile_path).await;
+                if let Some(ref cfg_path) = extra_config_path {
+                    let _ = tokio::fs::remove_file(cfg_path).await;
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
-    };
+        };
 
     let spawn_result = run_docker_build_command(
         docker,
@@ -2026,7 +2064,7 @@ mod tests {
         }
     }
 
-    fn base_ctx() -> BuildContext {
+    pub(super) fn base_ctx() -> BuildContext {
         BuildContext {
             build_type: BuildType::Dockerfile,
             app_name: "test-app".to_owned(),
@@ -2259,5 +2297,78 @@ mod tests {
             parse_build_secrets(&Some("not-json".to_owned())),
             [] as [(std::string::String, std::string::String); 0]
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod login_tests {
+    use super::tests::base_ctx;
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD: &str = "OXPLOY_TEST_LOGIN_CHILD";
+
+    fn registry(url: &str) -> RegistryAuth {
+        RegistryAuth {
+            registry_url: url.to_owned(),
+            image_prefix: None,
+            username: "u".to_owned(),
+            password: "p".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_base_image_registry_that_refuses_the_login_does_not_fail_the_build() {
+        let name = "build::login_tests::a_base_image_registry_that_refuses_the_login_does_not_fail_the_build";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let docker = dir.path().join("docker");
+            std::fs::write(
+                &docker,
+                "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in bad.example) echo denied >&2; exit 1;; esac; done\nexit 0\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(
+                dir.path().join("config.json"),
+                r#"{"auths":{"hand.example":{"auth":"aGFuZDptYWRl"}},"currentContext":"other"}"#,
+            )
+            .unwrap();
+            let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .env("DOCKER_CONFIG", dir.path())
+                .env("PATH", format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap()))
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let docker = DockerClient::connect_without_daemon().unwrap();
+        let cancel = CancelScope::new();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let mut ctx = base_ctx();
+        ctx.deployment_id = format!("login-{}", std::process::id());
+        ctx.log_path = Some(log.path().to_string_lossy().into_owned());
+        ctx.base_image_registries = vec![registry("bad.example"), registry("good.example")];
+        let images = vec!["bad.example/base:1".to_owned(), "good.example/base:1".to_owned()];
+
+        let (dir, hosts) = cli_registry_login(&docker, &ctx, &images, &cancel)
+            .await
+            .expect("a base image registry is optional")
+            .unwrap();
+        assert_eq!(hosts, ["good.example"]);
+        let written = std::fs::read_to_string(log.path()).unwrap();
+        assert!(written.contains("bad.example"), "{written}");
+        let config = std::fs::read_to_string(dir.join("config.json")).unwrap();
+        assert!(config.contains("hand.example"), "{config}");
+        assert!(!config.contains("currentContext"), "{config}");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        ctx.registry_auth = Some(registry("bad.example"));
+        let own = cli_registry_login(&docker, &ctx, &images, &cancel).await;
+        assert!(matches!(own, Err(JobError::BuildFailed(_))), "{own:?}");
     }
 }
