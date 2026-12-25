@@ -24,7 +24,7 @@
 | AIX-008 | MCP servers for agents, per project | T | ✅ | E2E `ai_workflow` PASS 38/0 in 49904658075 (`e67c6c4a`): MCP server created per project; proxy invoke of allowlisted `echo` reaches the fake MCP server and returns its result; a non-allowlisted tool is denied 403. | — |
 | AIX-009 | Embeddings and workflow memory | T | ✅ | E2E `ai_gateway` PASS 23/0 in 49904658075 (`e67c6c4a`) asserts the OpenAI-compatible embeddings proxy response (vector + usage); E2E `ai_workflow` PASS 38/0 in 49904658075 (`e67c6c4a`) asserts workflow memory `last_run` is set and `memory_updated` appears in the transcript. | — |
 | AIX-010 | Anthropic Messages API on the AI gateway | T | ❌ | Only chat completions, embeddings and responses (`core/crates/oxploy-api/src/routers/ai_gateway.rs`) | P26.S07 |
-| AIX-011 | AI gateway budgets and rate limits hold | O | ❌ | Streamed calls record no usage and the rate limit is never read (`core/crates/oxploy-api/src/routers/ai_gateway.rs:366`) | P26.S06 |
+| AIX-011 | AI gateway budgets and rate limits hold | O | ❌ | Streamed calls record no usage and the rate limit is never read (`core/crates/oxploy-api/src/routers/ai_gateway.rs`) | P26.S06 |
 | AIX-012 | Sandbox, AI gateway, agent and assistant routes check project access | O | ❌ | They check the role and that the project exists, not organization or project access (`core/crates/oxploy-api/src/routers/sandboxes.rs`, `core/crates/oxploy-api/src/routers/ai_gateway.rs`) | P26.S06 |
 
 ## Steps
