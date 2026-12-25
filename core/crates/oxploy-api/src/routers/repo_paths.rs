@@ -13,11 +13,11 @@ fn inside(base: &str, field: &str, raw: Option<&str>) -> Result<String, ApiError
     })
 }
 
-pub(crate) fn check_build_path(field: &str, path: Option<&str>) -> Result<(), ApiError> {
+pub fn check_build_path(field: &str, path: Option<&str>) -> Result<(), ApiError> {
     inside("", field, path).map(|_| ())
 }
 
-pub(crate) fn check_build_paths(
+pub fn check_build_paths(
     build_path: Option<&str>,
     docker_context_path: Option<&str>,
     dockerfile: Option<&str>,
@@ -30,7 +30,7 @@ pub(crate) fn check_build_paths(
     Ok(())
 }
 
-pub(crate) fn build_path_of(app: &Model) -> Option<&str> {
+pub fn build_path_of(app: &Model) -> Option<&str> {
     match app.source_type {
         SourceType::Gitlab => app.gitlab_build_path.as_deref(),
         SourceType::Gitea => app.gitea_build_path.as_deref(),

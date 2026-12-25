@@ -33,6 +33,7 @@ fn record_crash(name: &'static str, payload: &(dyn Any + Send)) {
     let times = crashes.entry(name).or_default();
     times.retain(|at| now.duration_since(*at) < WINDOW);
     times.push(now);
+    drop(crashes);
 }
 
 /// The background tasks that crashed repeatedly in the last ten minutes.

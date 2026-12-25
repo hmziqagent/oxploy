@@ -6054,7 +6054,7 @@ async fn deleting_an_application_cancels_its_queued_deploys() {
     let (status, body, _) =
         send(&state, MAKER_TOKEN, "POST", &format!("/applications/{app}/deploy"), None).await;
     assert!(status.is_success(), "{status} {body}");
-    assert!(!jobs_of(&state, &app).await.is_empty());
+    assert_eq!(jobs_of(&state, &app).await.len(), 1);
 
     let (status, body, _) =
         send(&state, MAKER_TOKEN, "DELETE", &format!("/applications/{app}"), None).await;

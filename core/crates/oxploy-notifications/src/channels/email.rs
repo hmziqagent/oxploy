@@ -194,9 +194,9 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn a_server_that_never_answers_does_not_hold_the_send() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("address").port();
+    async fn a_server_that_never_answers_does_not_hold_the_send() -> std::io::Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
         let sender = EmailSender {
             mailer: AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
                 .port(port)
@@ -207,9 +207,12 @@ mod tests {
         };
         let message = NotificationMessage::new("title".to_owned(), "body".to_owned());
         let sent = tokio::time::timeout(Duration::from_secs(5), sender.send(&message)).await;
-        let error = sent.expect("the send has its own limit").expect_err("nothing answered");
+        let Ok(Err(error)) = sent else {
+            return Err(std::io::Error::other("the send did not give up by itself"));
+        };
         assert!(error.to_string().contains("did not finish"), "{error}");
         drop(listener);
+        Ok(())
     }
 
     #[test]

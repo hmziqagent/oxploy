@@ -125,7 +125,14 @@ pub async fn run(
 
     // 7. Start reverse proxy container (with dns-challenge env when present).
     let dns_env = load_dns_challenge_env(&proxy_config_dir);
-    start_proxy_container(&docker, proxy.as_ref(), &proxy_config_dir, proxy_type, dns_env).await?;
+    Box::pin(start_proxy_container(
+        &docker,
+        proxy.as_ref(),
+        &proxy_config_dir,
+        proxy_type,
+        dns_env,
+    ))
+    .await?;
 
     // 7b. Persist the chosen proxy where the panel reads it: the settings
     // row `proxy_type_for_server` falls back to when no environment pins

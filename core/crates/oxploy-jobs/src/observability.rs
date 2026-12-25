@@ -484,9 +484,10 @@ async fn check_due(
     }
 }
 
-/// One observability pass over every project that has settings: retention,
-/// late cron check-ins, error-rule evaluation for recently active groups, and
-/// the due uptime checks, at most [`CHECK_CONCURRENCY`] at a time.
+/// One observability pass over every project that has settings.
+///
+/// It covers retention, late cron check-ins, error rules of recently active groups, and the due
+/// uptime checks, at most [`CHECK_CONCURRENCY`] at a time.
 #[instrument(skip(db))]
 pub async fn tick(db: &DatabaseConnection) -> JobResult<TickReport> {
     let mut report = TickReport::default();

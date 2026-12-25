@@ -343,7 +343,13 @@ async fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Commands::Setup { proxy, data_dir, database_url, advertise_addr } => {
-            setup::run(&proxy, &data_dir, database_url.as_deref(), advertise_addr.as_deref()).await
+            Box::pin(setup::run(
+                &proxy,
+                &data_dir,
+                database_url.as_deref(),
+                advertise_addr.as_deref(),
+            ))
+            .await
         }
         Commands::Config { markdown } => {
             if markdown {
@@ -1041,7 +1047,7 @@ mod tests {
             "--database-url",
             "postgres://u@h/db",
         ])
-        .unwrap();
+        .expect("should parse");
         assert!(matches!(
             cli.command,
             Commands::DisableEnforcedSso { database_url } if database_url == "postgres://u@h/db"

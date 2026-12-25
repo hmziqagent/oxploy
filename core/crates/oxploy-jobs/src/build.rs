@@ -1897,7 +1897,10 @@ pub fn generate_image_tag_with_prefix(
 mod tests {
     #[test]
     fn base_images_are_read_with_their_arguments_and_without_stages() {
-        let dockerfile = "ARG REGISTRY=ghcr.io\nARG TAG\nFROM ${REGISTRY}/a/base:${TAG:-1} AS build\nFROM --platform=linux/amd64 $OTHER/run\nCOPY --from=build /a /a\nCOPY --from=quay.io/x/y /b /b\nFROM build\nFROM scratch\n";
+        let dockerfile = concat!(
+            "ARG REGISTRY=ghcr.io\nARG TAG\nFROM ${REGISTRY}/a/base:${TAG",
+            ":-1} AS build\nFROM --platform=linux/amd64 $OTHER/run\nCOPY --from=build /a /a\nCOPY --from=quay.io/x/y /b /b\nFROM build\nFROM scratch\n"
+        );
         let args =
             std::collections::HashMap::from([("OTHER".to_owned(), "reg.example".to_owned())]);
         assert_eq!(

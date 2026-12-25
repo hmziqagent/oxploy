@@ -666,25 +666,25 @@ impl WorkerPool {
         let data_dir = data_dir.to_owned();
         let sweeper_signal = signal.clone();
         let sweeper = tokio::spawn(async move {
-            supervision::restarting("dead job sweeper", || {
+            Box::pin(supervision::restarting("dead job sweeper", || {
                 sweep_loop(sweeper_db.clone(), data_dir.clone(), sweeper_signal.clone())
-            })
+            }))
             .await;
         });
         let shipper_db = db.clone();
         let shipper_signal = signal.clone();
         let shipper = tokio::spawn(async move {
-            supervision::restarting("WAL shipper", || {
+            Box::pin(supervision::restarting("WAL shipper", || {
                 ship_loop(shipper_db.clone(), shipper_signal.clone())
-            })
+            }))
             .await;
         });
         let restart_db = db.clone();
         let restart_signal = signal;
         tokio::spawn(async move {
-            supervision::restarting("database restart policy", || {
+            Box::pin(supervision::restarting("database restart policy", || {
                 crate::db_restart::reconcile_until_done(restart_db.clone(), restart_signal.clone())
-            })
+            }))
             .await;
         });
         warn!(worker_count = count, "queue worker pool spawned");

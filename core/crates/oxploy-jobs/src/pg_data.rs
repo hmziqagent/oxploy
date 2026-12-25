@@ -17,7 +17,7 @@ const PROBE: &str = "cd /oxploy-volume || exit 1; \
 
 /// What a data volume holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Holds {
+pub enum Holds {
     Nothing,
     /// A cluster at the root of the volume.
     Flat(u32),
@@ -26,7 +26,7 @@ pub(crate) enum Holds {
 }
 
 impl Holds {
-    pub(crate) const fn major(self) -> Option<u32> {
+    pub const fn major(self) -> Option<u32> {
         match self {
             Self::Nothing => None,
             Self::Flat(major) | Self::Nested(major) => Some(major),
@@ -52,7 +52,7 @@ impl Holds {
 
 /// How the volume of a database is given to its container.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Layout {
+pub struct Layout {
     /// Where the volume is mounted.
     pub mount: String,
     /// What `PGDATA` has to say, where the image's own value would miss the cluster.
@@ -60,7 +60,7 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(crate) fn mounted_at(mount: &str) -> Self {
+    pub fn mounted_at(mount: &str) -> Self {
         Self { mount: mount.to_owned(), pgdata: None }
     }
 }
@@ -71,7 +71,7 @@ fn inside(directory: &str, parent: &str) -> bool {
 
 /// The layout for a volume that holds `holds`, given to an image whose `PGDATA` is
 /// `image_pgdata`; `legacy` is where Oxploy has always mounted it.
-pub(crate) fn layout(holds: Holds, image_pgdata: Option<&str>, legacy: &str) -> Layout {
+pub fn layout(holds: Holds, image_pgdata: Option<&str>, legacy: &str) -> Layout {
     let image_pgdata =
         image_pgdata.map(|path| path.trim_end_matches('/')).filter(|p| !p.is_empty());
     match holds {
@@ -114,7 +114,7 @@ async fn image_pgdata(docker: &DockerClient, image: &str) -> JobResult<Option<St
 ///
 /// With [`JobError::DeployFailed`] when the image cannot be read, or the volume cannot be and
 /// a guess could start the image beside the cluster it holds.
-pub(crate) async fn inspect(
+pub async fn inspect(
     docker: &DockerClient,
     image: &str,
     volume: &str,

@@ -48,7 +48,7 @@ pub async fn keep_running(docker: &DockerClient, name: &str) -> bool {
 /// Whether the container of a database in `status`, `running` or not, is given the policy.
 /// An idle database was stopped by its user, and one that is deploying gets it when its
 /// deploy ends.
-const fn wants_policy(status: &ApplicationStatus, running: bool) -> bool {
+const fn wants_policy(status: ApplicationStatus, running: bool) -> bool {
     match status {
         ApplicationStatus::Done | ApplicationStatus::Exited => true,
         ApplicationStatus::Error | ApplicationStatus::Degraded | ApplicationStatus::Restarting => {
@@ -69,7 +69,7 @@ async fn apply(
     let applied = match docker.inspect_container(&row.app_name).await {
         Ok(inspect) => {
             let running = inspect.state.is_some_and(|state| state.running.unwrap_or(false));
-            if wants_policy(&row.application_status, running) {
+            if wants_policy(row.application_status, running) {
                 let mut ok = keep_running(docker, &row.app_name).await;
                 if row.enable_ssl && engine.tls_listener().is_some() {
                     ok &= keep_running(docker, &tls_listener_name(&row.app_name)).await;
@@ -132,11 +132,11 @@ mod tests {
     #[test]
     fn a_stopped_or_deploying_database_keeps_its_policy() {
         for running in [false, true] {
-            assert!(!wants_policy(&ApplicationStatus::Idle, running));
-            assert!(!wants_policy(&ApplicationStatus::Running, running));
-            assert!(wants_policy(&ApplicationStatus::Done, running));
+            assert!(!wants_policy(ApplicationStatus::Idle, running));
+            assert!(!wants_policy(ApplicationStatus::Running, running));
+            assert!(wants_policy(ApplicationStatus::Done, running));
         }
-        assert!(wants_policy(&ApplicationStatus::Error, true));
-        assert!(!wants_policy(&ApplicationStatus::Error, false));
+        assert!(wants_policy(ApplicationStatus::Error, true));
+        assert!(!wants_policy(ApplicationStatus::Error, false));
     }
 }

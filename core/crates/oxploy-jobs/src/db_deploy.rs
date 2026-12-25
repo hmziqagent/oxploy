@@ -1474,8 +1474,7 @@ async fn start_container(
     let server_ctx = ServerContext::resolve(db, target_server_id).await?;
     // A data directory of another major than the image's is not a first start that merely
     // failed: name it, so the upgrade route (DBS-031) is the way back, not a retry.
-    let mut data_layout = pg_data::Layout::mounted_at(engine.volume_path());
-    if engine.is_postgres() {
+    let data_layout = if engine.is_postgres() {
         server_ctx.docker().pull_image_blocking(&item.docker_image).await?;
         let (holds, layout) =
             pg_storage(server_ctx.docker(), engine, item, &item.docker_image).await?;
@@ -1490,8 +1489,10 @@ async fn start_container(
                 item.app_name, item.docker_image
             )));
         }
-        data_layout = layout;
-    }
+        layout
+    } else {
+        pg_data::Layout::mounted_at(engine.volume_path())
+    };
     // A database that spoke TLS through a listener and no longer does loses it (P07.S22).
     if !item.enable_ssl {
         Box::pin(crate::db_tls::remove_listener(server_ctx.docker(), engine, &item.app_name)).await;

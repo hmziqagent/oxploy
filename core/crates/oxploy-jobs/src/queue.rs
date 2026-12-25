@@ -2839,6 +2839,7 @@ mod tests {
 
     impl JobHandler for Panics {
         async fn run(&self, _db: &DatabaseConnection, job: &job::Model) -> JobResult<JobOutput> {
+            tokio::task::yield_now().await;
             assert_eq!(job.id, "", "the handler broke");
             Ok(JobOutput::Null)
         }

@@ -766,21 +766,17 @@ impl AppHealthMonitor {
         let budget =
             timeout_of(one.app.health_check_timeout) + PROBE_SLACK + Duration::from_secs(60);
         let pass = Box::pin(check(db, one, Instant::now(), now));
-        match tokio::time::timeout(budget, pass).await {
-            Ok(status) => status.map(|status| status == "unhealthy"),
-            Err(_) => {
-                let found = Found::Unknown {
-                    reason: format!(
-                        "the server did not answer within {} seconds",
-                        budget.as_secs()
-                    ),
-                };
-                let counted = count(one, &found);
-                if let Err(e) = record(db, one, &found, counted, budget, None, now).await {
-                    warn!(application = %one.app.app_name, error = %e, "health monitor: the check could not be kept");
-                }
-                Some(true)
+        if let Ok(status) = tokio::time::timeout(budget, pass).await {
+            status.map(|status| status == "unhealthy")
+        } else {
+            let found = Found::Unknown {
+                reason: format!("the server did not answer within {} seconds", budget.as_secs()),
+            };
+            let counted = count(one, &found);
+            if let Err(e) = record(db, one, &found, counted, budget, None, now).await {
+                warn!(application = %one.app.app_name, error = %e, "health monitor: the check could not be kept");
             }
+            Some(true)
         }
     }
 }
