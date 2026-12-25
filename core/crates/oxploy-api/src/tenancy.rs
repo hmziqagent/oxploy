@@ -160,10 +160,12 @@ pub(crate) async fn require_named_server(
     db: &DatabaseConnection,
     server_id: Option<&str>,
 ) -> Result<(), ApiError> {
-    match named_server(server_id) {
-        Some(server_id) => require_server(auth, db, server_id).await.map(|_| ()),
-        None => Ok(()),
+    if let Some(id) = named_server(server_id)
+        && server::Entity::find_by_id(id).one(db).await?.is_some()
+    {
+        require_server(auth, db, id).await?;
     }
+    Ok(())
 }
 
 pub(crate) async fn require_registry(
