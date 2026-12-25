@@ -342,6 +342,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         ai_agent_workflow::Entity,
         ai_gateway_key::Entity,
         ai_gateway_provider::Entity,
+        ai_gateway_request::Entity,
         ai_gateway_usage::Entity,
         ai_mcp_server::Entity,
         ai_pending_action::Entity,

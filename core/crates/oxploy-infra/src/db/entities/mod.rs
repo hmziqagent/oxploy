@@ -19,6 +19,7 @@ pub mod ai_agent_run;
 pub mod ai_agent_workflow;
 pub mod ai_gateway_key;
 pub mod ai_gateway_provider;
+pub mod ai_gateway_request;
 pub mod ai_gateway_usage;
 pub mod ai_mcp_server;
 pub mod ai_pending_action;

@@ -26,6 +26,10 @@ pub struct Model {
     pub total_tokens: i64,
     /// `cost_cents`.
     pub cost_cents: i64,
+    pub cost_micro_usd: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub price_source: String,
     /// `status_code`.
     pub status_code: i32,
     /// `created_at`.

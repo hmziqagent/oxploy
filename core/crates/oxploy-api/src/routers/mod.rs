@@ -12,6 +12,7 @@ pub mod ai;
 pub mod ai_agents;
 pub mod ai_assistant;
 pub mod ai_gateway;
+pub mod ai_gateway_proxy;
 pub mod api_key;
 pub mod app_health;
 pub mod app_services;
@@ -1777,9 +1778,19 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/projects/{id}/ai-gateway/keys/{key_id}", delete(ai_gateway::delete_key))
         .route("/projects/{id}/ai-gateway/keys/{key_id}/usage", get(ai_gateway::key_usage))
-        .route("/ai-gateway/v1/chat/completions", post(ai_gateway::v1_chat_completions))
-        .route("/ai-gateway/v1/embeddings", post(ai_gateway::v1_embeddings))
-        .route("/ai-gateway/v1/responses", post(ai_gateway::v1_responses))
+        .route("/ai-gateway/v1/chat/completions", post(ai_gateway_proxy::v1_chat_completions))
+        .route("/ai-gateway/v1/embeddings", post(ai_gateway_proxy::v1_embeddings))
+        .route("/ai-gateway/v1/responses", post(ai_gateway_proxy::v1_responses))
+        .route(
+            "/ai-gateway/v1/messages",
+            post(ai_gateway_proxy::v1_messages)
+                .layer(DefaultBodyLimit::max(ai_gateway_proxy::MAX_MESSAGES_BODY)),
+        )
+        .route(
+            "/ai-gateway/v1/messages/count_tokens",
+            post(ai_gateway_proxy::v1_count_tokens)
+                .layer(DefaultBodyLimit::max(ai_gateway_proxy::MAX_MESSAGES_BODY)),
+        )
         // AI assistant / agents (P26 AIX-002/003/007/008/009)
         .route("/projects/{id}/ai-assistant/chat", post(ai_assistant::chat))
         .route("/projects/{id}/ai-assistant/actions", get(ai_assistant::list_actions))

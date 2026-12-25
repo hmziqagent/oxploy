@@ -52,6 +52,7 @@
 
 pub mod access_gate;
 pub mod agent;
+pub mod ai_usage;
 pub mod app_services;
 pub mod automation;
 pub mod build_options;

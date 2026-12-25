@@ -1,12 +1,14 @@
 //! AI gateway, assistant, agents, and sandboxes DB services (P26).
 
 use crate::db::entities::{
-    ai_agent_run, ai_agent_workflow, ai_gateway_key, ai_gateway_provider, ai_gateway_usage,
-    ai_mcp_server, ai_pending_action, ai_skill, sandbox, sandbox_preview,
+    ai_agent_run, ai_agent_workflow, ai_gateway_key, ai_gateway_provider, ai_gateway_request,
+    ai_gateway_usage, ai_mcp_server, ai_pending_action, ai_skill, sandbox, sandbox_preview,
 };
+use oxploy_domain::ai_usage::{MICRO_PER_CENT, Usage};
+use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, DbErr, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
 };
 use uuid::Uuid;
 
@@ -114,6 +116,7 @@ pub async fn create_key(
         key_prefix: Set(prefix),
         budget_cents: Set(budget_cents),
         spent_cents: Set(0),
+        spent_micro_usd: Set(0),
         rate_limit_per_minute: Set(rate_limit_per_minute),
         prompt_logging: Set(prompt_logging),
         is_enabled: Set(true),
@@ -158,44 +161,152 @@ pub async fn delete_key(db: &DatabaseConnection, id: &str) -> Result<bool, DbErr
     Ok(res.rows_affected > 0)
 }
 
-/// Record usage.
-#[allow(clippy::too_many_arguments)]
-pub async fn record_usage(
+/// Why a call was not admitted.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The key made its allowed calls of the last minute.
+    RateLimited {
+        /// Seconds until the oldest of them ages out.
+        retry_after: u64,
+    },
+    /// Spent and reserved amounts leave no room for this call.
+    BudgetExceeded,
+    /// The key was deleted.
+    UnknownKey,
+}
+
+const RESERVATION_LIFETIME: time::Duration = time::Duration::hours(1);
+const RATE_WINDOW: time::Duration = time::Duration::minutes(1);
+
+/// Count a call against the key's rate limit and reserve its estimated cost.
+/// The key row is locked, so concurrent calls see each other. A single call may
+/// start while any budget is left; further ones must fit beside it.
+pub async fn admit(
     db: &DatabaseConnection,
-    project_id: String,
-    key_id: String,
-    provider_id: Option<String>,
-    model: String,
-    endpoint: String,
-    prompt_tokens: i64,
-    completion_tokens: i64,
-    total_tokens: i64,
-    cost_cents: i64,
-    status_code: i32,
-) -> Result<ai_gateway_usage::Model, DbErr> {
-    let m = ai_gateway_usage::ActiveModel {
-        id: Set(new_id("aigu")),
-        project_id: Set(project_id),
-        key_id: Set(key_id.clone()),
-        provider_id: Set(provider_id),
-        model: Set(model),
-        endpoint: Set(endpoint),
-        prompt_tokens: Set(prompt_tokens),
-        completion_tokens: Set(completion_tokens),
-        total_tokens: Set(total_tokens),
-        cost_cents: Set(cost_cents),
-        status_code: Set(status_code),
-        created_at: Set(now()),
+    key_id: &str,
+    estimate_micro_usd: i64,
+) -> Result<Result<String, Refusal>, DbErr> {
+    let txn = db.begin().await?;
+    let Some(key) =
+        ai_gateway_key::Entity::find_by_id(key_id.to_owned()).lock_exclusive().one(&txn).await?
+    else {
+        return Ok(Err(Refusal::UnknownKey));
     };
-    let usage = m.insert(db).await?;
-    // increment spent_cents
-    if let Some(key) = ai_gateway_key::Entity::find_by_id(key_id).one(db).await? {
-        let mut active: ai_gateway_key::ActiveModel = key.clone().into();
-        active.spent_cents = Set(key.spent_cents + cost_cents);
-        active.updated_at = Set(now());
-        let _ = active.update(db).await?;
+    let now = now();
+    ai_gateway_request::Entity::delete_many()
+        .filter(ai_gateway_request::Column::KeyId.eq(key_id))
+        .filter(ai_gateway_request::Column::CreatedAt.lt(now - RESERVATION_LIFETIME))
+        .exec(&txn)
+        .await?;
+    let requests = ai_gateway_request::Entity::find()
+        .filter(ai_gateway_request::Column::KeyId.eq(key_id))
+        .order_by_asc(ai_gateway_request::Column::CreatedAt)
+        .all(&txn)
+        .await?;
+    let recent: Vec<_> = requests.iter().filter(|r| r.created_at > now - RATE_WINDOW).collect();
+    let limit = usize::try_from(key.rate_limit_per_minute).unwrap_or(0);
+    if limit > 0 && recent.len() >= limit {
+        let wait =
+            recent.first().map_or(RATE_WINDOW, |oldest| oldest.created_at + RATE_WINDOW - now);
+        let retry_after = u64::try_from(wait.whole_seconds()).unwrap_or(0) + 1;
+        return Ok(Err(Refusal::RateLimited { retry_after }));
     }
-    Ok(usage)
+    if key.budget_cents > 0 {
+        let budget = key.budget_cents.saturating_mul(MICRO_PER_CENT);
+        let in_flight =
+            requests.iter().fold(0_i64, |sum, r| sum.saturating_add(r.reserved_micro_usd));
+        let spent = key.spent_micro_usd;
+        let full = key.spent_cents >= key.budget_cents || spent >= budget;
+        let no_room = in_flight > 0
+            && spent.saturating_add(in_flight).saturating_add(estimate_micro_usd) > budget;
+        if full || no_room {
+            return Ok(Err(Refusal::BudgetExceeded));
+        }
+    }
+    let id = new_id("aigr");
+    ai_gateway_request::ActiveModel {
+        id: Set(id.clone()),
+        key_id: Set(key_id.to_owned()),
+        reserved_micro_usd: Set(estimate_micro_usd.max(1)),
+        created_at: Set(now),
+    }
+    .insert(&txn)
+    .await?;
+    txn.commit().await?;
+    Ok(Ok(id))
+}
+
+/// What a finished call is charged.
+#[derive(Debug)]
+pub struct Charge {
+    /// Project of the key.
+    pub project_id: String,
+    /// Key that made the call.
+    pub key_id: String,
+    /// Provider that served it.
+    pub provider_id: String,
+    /// Model billed.
+    pub model: String,
+    /// Gateway endpoint.
+    pub endpoint: String,
+    /// Tokens billed.
+    pub usage: Usage,
+    /// Cost of the call.
+    pub cost_micro_usd: i64,
+    /// Where the price came from.
+    pub price_source: &'static str,
+    /// Status the provider answered with.
+    pub status_code: i32,
+}
+
+/// Record a call, add its cost to the key and drop its reservation.
+pub async fn settle(
+    db: &DatabaseConnection,
+    request_id: &str,
+    charge: Charge,
+) -> Result<(), DbErr> {
+    let txn = db.begin().await?;
+    let cost = charge.cost_micro_usd.max(0);
+    ai_gateway_key::Entity::update_many()
+        .col_expr(
+            ai_gateway_key::Column::SpentMicroUsd,
+            Expr::col(ai_gateway_key::Column::SpentMicroUsd).add(cost),
+        )
+        .col_expr(
+            ai_gateway_key::Column::SpentCents,
+            Expr::cust_with_values("(spent_micro_usd + $1 + 9999) / 10000", [cost]),
+        )
+        .col_expr(ai_gateway_key::Column::UpdatedAt, Expr::value(now()))
+        .filter(ai_gateway_key::Column::Id.eq(&charge.key_id))
+        .exec(&txn)
+        .await?;
+    ai_gateway_request::Entity::update_many()
+        .col_expr(ai_gateway_request::Column::ReservedMicroUsd, Expr::value(0_i64))
+        .filter(ai_gateway_request::Column::Id.eq(request_id))
+        .exec(&txn)
+        .await?;
+    let usage = charge.usage;
+    ai_gateway_usage::ActiveModel {
+        id: Set(new_id("aigu")),
+        project_id: Set(charge.project_id),
+        key_id: Set(charge.key_id),
+        provider_id: Set(Some(charge.provider_id)),
+        model: Set(charge.model),
+        endpoint: Set(charge.endpoint),
+        prompt_tokens: Set(usage.input),
+        completion_tokens: Set(usage.output),
+        total_tokens: Set(usage.total()),
+        cost_cents: Set(cost.saturating_add(MICRO_PER_CENT - 1) / MICRO_PER_CENT),
+        cost_micro_usd: Set(cost),
+        cache_creation_tokens: Set(usage.cache_write),
+        cache_read_tokens: Set(usage.cache_read),
+        price_source: Set(charge.price_source.to_owned()),
+        status_code: Set(charge.status_code),
+        created_at: Set(now()),
+    }
+    .insert(&txn)
+    .await?;
+    txn.commit().await
 }
 
 /// Usage for key.
