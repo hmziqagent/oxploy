@@ -4569,6 +4569,7 @@ dependencies = [
  "oxploy-test-support",
  "oxploy-traefik",
  "rand 0.9.5",
+ "rcgen",
  "reqwest",
  "ring",
  "rsa 0.9.10",
@@ -4595,6 +4596,7 @@ dependencies = [
  "utoipa",
  "utoipa-swagger-ui",
  "uuid",
+ "x509-parser 0.18.1",
 ]
 
 [[package]]

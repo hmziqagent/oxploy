@@ -134,6 +134,7 @@ async fn get_or_create_settings(
         dkim_public_key_b64: Set(String::new()),
         email_dns_provider_id: Set(None),
         tracking_enabled: Set(false),
+        ses_sns_topic_arn: Set(String::new()),
         created_at: Set(at),
         updated_at: Set(at),
     }
@@ -182,6 +183,8 @@ pub struct AppServiceSettingsResponse {
     pub dkim_private_key_configured: bool,
     pub email_dns_provider_id: Option<String>,
     pub tracking_enabled: bool,
+    /// The SNS topic SES reports bounces and complaints to.
+    pub ses_sns_topic_arn: String,
     /// The DNS record made for DKIM, when this request made one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dkim_dns_record: Option<Value>,
@@ -230,6 +233,7 @@ fn settings_view(
         dkim_private_key_configured: !row.dkim_private_key_encrypted.is_empty(),
         email_dns_provider_id: row.email_dns_provider_id.clone(),
         tracking_enabled: row.tracking_enabled,
+        ses_sns_topic_arn: row.ses_sns_topic_arn.clone(),
         dkim_dns_record: None,
         created_at: ts(row.created_at),
         updated_at: ts(row.updated_at),
@@ -393,6 +397,10 @@ pub struct UpdateSettingsBody {
     pub dkim_selector: Option<String>,
     pub email_dns_provider_id: Option<Option<String>>,
     pub tracking_enabled: Option<bool>,
+    /// Empty clears it.
+    pub ses_sns_topic_arn: Option<String>,
+    /// Replace a DKIM record that Oxploy did not make.
+    pub dkim_overwrite: Option<bool>,
     pub rotate_token: Option<bool>,
 }
 
@@ -531,6 +539,13 @@ pub async fn update_settings(
     if let Some(v) = body.tracking_enabled {
         active.tracking_enabled = Set(v);
     }
+    if let Some(v) = body.ses_sns_topic_arn {
+        let topic = v.trim().to_owned();
+        if !topic.is_empty() && !is_sns_topic_arn(&topic) {
+            return Err(refused("ses_sns_topic_arn", "not the ARN of an SNS topic".into()));
+        }
+        active.ses_sns_topic_arn = Set(topic);
+    }
 
     let fresh_token = if body.rotate_token == Some(true) {
         let token = svc::new_service_token();
@@ -540,28 +555,36 @@ pub async fn update_settings(
         None
     };
     active.updated_at = Set(now());
-    let row = active.update(&state.db).await?;
 
-    // Auto-create/update DKIM DNS TXT record via P09 when a provider is linked and DKIM is configured.
-    let dns_record = if provider_link_touched
-        && let Some(provider_id) = row.email_dns_provider_id.as_deref()
-        && !row.email_domain.is_empty()
-        && !row.dkim_selector.is_empty()
-        && !row.dkim_public_key_b64.is_empty()
-    {
-        let dns_value = svc::dkim_txt_value(&row.dkim_public_key_b64);
-        Some(
-            crate::routers::managed_dns::ensure_dkim_txt_record(
-                &state,
-                provider_id,
-                &row.email_domain,
-                &row.dkim_selector,
-                &dns_value,
+    let domain = active.email_domain.as_ref().clone();
+    let selector = active.dkim_selector.as_ref().clone();
+    let public_key = active.dkim_public_key_b64.as_ref().clone();
+    let dns_value = svc::dkim_txt_value(&public_key);
+    let plan = match active.email_dns_provider_id.as_ref() {
+        Some(provider_id)
+            if provider_link_touched
+                && !domain.is_empty()
+                && !selector.is_empty()
+                && !public_key.is_empty() =>
+        {
+            Some(
+                crate::routers::managed_dns::plan_dkim_txt_record(
+                    &state,
+                    provider_id,
+                    &domain,
+                    &selector,
+                    Some(&dns_value),
+                    body.dkim_overwrite == Some(true),
+                )
+                .await?,
             )
-            .await?,
-        )
-    } else {
-        None
+        }
+        _ => None,
+    };
+    let row = active.update(&state.db).await?;
+    let dns_record = match plan {
+        Some(plan) => Some(plan.apply(&dns_value).await?),
+        None => None,
     };
 
     let mut view = settings_view(&row, fresh_token.as_deref());
@@ -582,13 +605,20 @@ pub struct DkimGenerateResponse {
     pub settings: AppServiceSettingsResponse,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DkimQuery {
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
 /// POST /projects/{id}/services/email/dkim/generate
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/projects/{id}/services/email/dkim/generate", operation_id = "app_services_generate_dkim", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = DkimGenerateResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(post, path = "/projects/{id}/services/email/dkim/generate", operation_id = "app_services_generate_dkim", tag = "app-services", params(("id" = String, Path), ("overwrite" = Option<bool>, Query, description = "Replace a record that Oxploy did not make")), responses((status = 200, body = DkimGenerateResponse), (status = 409)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn generate_dkim(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<DkimQuery>,
 ) -> Result<Json<DkimGenerateResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let row = require_settings(&state, &proj).await?;
@@ -613,6 +643,20 @@ pub async fn generate_dkim(
     let dns_name =
         if domain.is_empty() { String::new() } else { svc::dkim_record_name(&selector, &domain) };
     let dns_value = svc::dkim_txt_value(&public_b64);
+    let plan = match dns_provider_id.as_deref() {
+        Some(provider_id) if !domain.is_empty() => Some(
+            crate::routers::managed_dns::plan_dkim_txt_record(
+                &state,
+                provider_id,
+                &domain,
+                &selector,
+                None,
+                query.overwrite,
+            )
+            .await?,
+        ),
+        _ => None,
+    };
     let mut active = row.into_active_model();
     active.dkim_private_key_encrypted = Set(encrypt_secret(&state, &private_pem)?);
     active.dkim_public_key_b64 = Set(public_b64.clone());
@@ -622,21 +666,9 @@ pub async fn generate_dkim(
     active.updated_at = Set(now());
     let row = active.update(&state.db).await?;
 
-    let dns_record = if domain.is_empty() {
-        None
-    } else if let Some(provider_id) = dns_provider_id.as_deref() {
-        Some(
-            crate::routers::managed_dns::ensure_dkim_txt_record(
-                &state,
-                provider_id,
-                &domain,
-                &selector,
-                &dns_value,
-            )
-            .await?,
-        )
-    } else {
-        None
+    let dns_record = match plan {
+        Some(plan) => Some(plan.apply(&dns_value).await?),
+        None => None,
     };
 
     Ok(Json(DkimGenerateResponse {
@@ -717,6 +749,28 @@ pub async fn sdk_send_email(
     send_email_inner(&state, &row, body, false).await
 }
 
+fn tracked_html(state: &AppState, body: &SendEmailBody, token: &str) -> String {
+    let base =
+        format!("{}/api/v1/app-services/v1/track", state.config.admin_url().trim_end_matches('/'));
+    let linked = oxploy_domain::email_links::rewrite_links(&body.html, |target| {
+        holds_link(&body.html, &body.text, target).then(|| {
+            let query: String = url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+            format!("{base}/click/{token}?url={query}")
+        })
+    });
+    format!(r#"{linked}<img src="{base}/open/{token}" width="1" height="1" alt="" />"#)
+}
+
+fn is_sns_topic_arn(value: &str) -> bool {
+    let parts: Vec<&str> = value.split(':').collect();
+    matches!(parts.as_slice(), ["arn", partition, "sns", region, account, topic]
+        if partition.starts_with("aws")
+            && !region.is_empty()
+            && account.len() == 12
+            && account.bytes().all(|b| b.is_ascii_digit())
+            && !topic.is_empty())
+}
+
 async fn send_email_inner(
     state: &AppState,
     row: &app_service_settings::Model,
@@ -740,6 +794,18 @@ async fn send_email_inner(
     let msg_id = new_id();
     let tracking_token = svc::new_service_token();
     let tracking_enabled = row.tracking_enabled;
+    let suppressed =
+        super::email_suppression::suppression_of(state, &row.organization_id, &to).await?;
+    let (first_status, first_error) = match &suppressed {
+        Some(entry) => (
+            svc::EmailStatus::Suppressed,
+            Some(format!(
+                "not sent: {} is on the suppression list ({})",
+                entry.email, entry.reason
+            )),
+        ),
+        None => (svc::EmailStatus::Queued, None),
+    };
     let mut message_row = app_email_message::ActiveModel {
         id: Set(msg_id.clone()),
         project_id: Set(row.project_id.clone()),
@@ -748,16 +814,19 @@ async fn send_email_inner(
         subject: Set(body.subject.clone()),
         body_html: Set(body.html.clone()),
         body_text: Set(body.text.clone()),
-        status: Set(svc::EmailStatus::Queued.as_str().to_owned()),
+        status: Set(first_status.as_str().to_owned()),
         provider_message_id: Set(None),
         tracking_enabled: Set(tracking_enabled),
         tracking_token: Set(tracking_token.clone()),
-        error: Set(None),
+        error: Set(first_error),
         created_at: Set(at),
         updated_at: Set(at),
     }
     .insert(&state.db)
     .await?;
+    if suppressed.is_some() {
+        return Ok(Json(message_view(&message_row)));
+    }
 
     // Build message
     let from_mb: Mailbox = if from_name.is_empty() {
@@ -777,11 +846,7 @@ async fn send_email_inner(
 
     let plain_body = if body.text.is_empty() { body.html.clone() } else { body.text.clone() };
     let html_body = if tracking_enabled && !body.html.is_empty() {
-        // inject open pixel
-        format!(
-            r#"{}<img src="/api/app-services/v1/track/open/{}" width="1" height="1" alt="" />"#,
-            body.html, tracking_token
-        )
+        tracked_html(state, &body, &tracking_token)
     } else {
         body.html.clone()
     };

@@ -12,6 +12,7 @@ pub mod ai;
 pub mod ai_agents;
 pub mod ai_assistant;
 pub mod ai_gateway;
+pub mod ai_gateway_proxy;
 pub mod api_key;
 pub mod app_health;
 pub mod app_services;
@@ -50,6 +51,7 @@ pub mod docker;
 pub mod docker_image;
 pub mod domain;
 pub mod edge;
+pub mod email_suppression;
 pub mod env_vars;
 pub mod environment;
 pub mod export;
@@ -118,6 +120,7 @@ pub mod server_security;
 pub mod server_transfer;
 pub mod service_user;
 pub mod settings;
+mod sns;
 pub mod ssh_key;
 pub mod step_up;
 pub mod swarm;
@@ -317,6 +320,7 @@ fn app_services_public_routes(_state: &AppState) -> Router<AppState> {
                 .delete(app_services::sdk_blob_delete),
         )
         .route("/app-services/v1/{project_id}/flags", get(app_services::sdk_flags_snapshot))
+        .route("/app-services/v1/ses/notifications", post(email_suppression::ses_notification))
         .route("/app-services/v1/track/open/{token}", get(app_services::track_open))
         .route("/app-services/v1/track/click/{token}", get(app_services::track_click))
 }
@@ -789,6 +793,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/projects/{id}/observability/revenue", get(observability::revenue_report))
         .route("/projects/{id}/observability/requests", get(observability::request_report))
         // Application services (P24): email, KV, blob, flags and SDK.
+        .route(
+            "/email-suppressions",
+            get(email_suppression::list_suppressions).post(email_suppression::add_suppression),
+        )
+        .route("/email-suppressions/{id}", delete(email_suppression::remove_suppression))
         .route(
             "/projects/{id}/services",
             get(app_services::get_settings).put(app_services::update_settings),
@@ -1777,9 +1786,19 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/projects/{id}/ai-gateway/keys/{key_id}", delete(ai_gateway::delete_key))
         .route("/projects/{id}/ai-gateway/keys/{key_id}/usage", get(ai_gateway::key_usage))
-        .route("/ai-gateway/v1/chat/completions", post(ai_gateway::v1_chat_completions))
-        .route("/ai-gateway/v1/embeddings", post(ai_gateway::v1_embeddings))
-        .route("/ai-gateway/v1/responses", post(ai_gateway::v1_responses))
+        .route("/ai-gateway/v1/chat/completions", post(ai_gateway_proxy::v1_chat_completions))
+        .route("/ai-gateway/v1/embeddings", post(ai_gateway_proxy::v1_embeddings))
+        .route("/ai-gateway/v1/responses", post(ai_gateway_proxy::v1_responses))
+        .route(
+            "/ai-gateway/v1/messages",
+            post(ai_gateway_proxy::v1_messages)
+                .layer(DefaultBodyLimit::max(ai_gateway_proxy::MAX_MESSAGES_BODY)),
+        )
+        .route(
+            "/ai-gateway/v1/messages/count_tokens",
+            post(ai_gateway_proxy::v1_count_tokens)
+                .layer(DefaultBodyLimit::max(ai_gateway_proxy::MAX_MESSAGES_BODY)),
+        )
         // AI assistant / agents (P26 AIX-002/003/007/008/009)
         .route("/projects/{id}/ai-assistant/chat", post(ai_assistant::chat))
         .route("/projects/{id}/ai-assistant/actions", get(ai_assistant::list_actions))

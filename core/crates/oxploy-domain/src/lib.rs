@@ -52,6 +52,7 @@
 
 pub mod access_gate;
 pub mod agent;
+pub mod ai_usage;
 pub mod app_services;
 pub mod automation;
 pub mod build_options;
@@ -69,6 +70,7 @@ pub mod deploy_hooks;
 pub mod devtools;
 pub mod dns_check;
 pub mod edge;
+pub mod email_links;
 pub mod entity;
 pub mod env;
 pub mod env_example;

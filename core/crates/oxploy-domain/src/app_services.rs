@@ -73,6 +73,8 @@ pub enum EmailStatus {
     Bounced,
     /// Sending failed.
     Failed,
+    /// Not sent: the address is on the suppression list.
+    Suppressed,
 }
 
 impl EmailStatus {
@@ -84,6 +86,7 @@ impl EmailStatus {
             "delivered" => Some(Self::Delivered),
             "bounced" => Some(Self::Bounced),
             "failed" => Some(Self::Failed),
+            "suppressed" => Some(Self::Suppressed),
             _ => None,
         }
     }
@@ -95,6 +98,7 @@ impl EmailStatus {
             Self::Delivered => "delivered",
             Self::Bounced => "bounced",
             Self::Failed => "failed",
+            Self::Suppressed => "suppressed",
         }
     }
 }
