@@ -59,8 +59,14 @@ password manager. With the option on, whoever can read the archive can read
 every secret.
 
 The dump is taken with the `pg_dump` of the database's own container. For a
-database that is not a container on this host, set `OXPLOY_PG_BIN_DIR` to a
-directory with `pg_dump` and `pg_restore` of at least the server's version.
+database that is not a container on this host, the panel image brings the
+PostgreSQL 16, 17 and 18 clients and uses the oldest that covers the server.
+`OXPLOY_PG_BIN_DIR` names another directory with `pg_dump` and `pg_restore`.
+Where no usable `pg_dump` exists, the backup holds the files only: the job log
+and the manifest say that the database is not in it.
+
+A restore keeps the owner and the permissions of every file, as far as the
+restoring process may set them.
 
 ### Restore on a new host
 

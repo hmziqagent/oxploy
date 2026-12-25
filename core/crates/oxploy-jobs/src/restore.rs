@@ -1476,6 +1476,8 @@ async fn restore_from_staging(
             "The database was NOT restored: the panel is running on it. To restore it, stop the panel and run `oxploy restore` (docs/guide/backups.md)",
         )
         .await;
+    } else if unpacked.manifest.is_some() {
+        log.say("Warning: this backup holds no database: only the files were restored").await;
     }
 
     Ok(WebServerRestoreResult {

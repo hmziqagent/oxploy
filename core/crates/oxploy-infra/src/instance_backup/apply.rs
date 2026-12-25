@@ -1,6 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::{Owned, set_mode, set_owner, set_owner_and_mode};
 use crate::private_fs;
 
 const NEVER: [&str; 2] = [".setup-complete", "monitoring"];
@@ -10,6 +11,7 @@ const HOST_OWNED: [&str; 3] = ["oxploy.env", ".env.oxploy", super::DATA_KEY_FILE
 enum Step {
     Moved { from: PathBuf, to: PathBuf },
     Created(PathBuf),
+    Changed { path: PathBuf, before: Owned },
 }
 
 /// What [`apply_files`] did.
@@ -38,6 +40,7 @@ impl Applied {
             let done = match step {
                 Step::Moved { from, to } => move_path(&to, &from),
                 Step::Created(path) => remove(&path),
+                Step::Changed { path, before } => permitted(set_owner_and_mode(&path, before)),
             };
             outcome = outcome.and(done);
         }
@@ -54,20 +57,29 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+fn permitted(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        other => other,
+    }
+}
+
+pub(super) fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.is_symlink() {
         #[cfg(unix)]
         std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+        set_owner(to, Owned::of(&meta))?;
     } else if meta.is_dir() {
-        std::fs::create_dir(to)?;
-        std::fs::set_permissions(to, meta.permissions())?;
+        private_fs::create_dir_all(to)?;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
             copy_tree(&entry.path(), &to.join(entry.file_name()))?;
         }
-    } else {
+        set_owner_and_mode(to, Owned::of(&meta))?;
+    } else if meta.is_file() {
         std::fs::copy(from, to)?;
+        set_owner_and_mode(to, Owned::of(&meta))?;
     }
     Ok(())
 }
@@ -138,15 +150,26 @@ impl Run<'_> {
                 continue;
             }
             if meta.is_dir() {
-                if !existing.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+                let wanted = Owned::of(&meta);
+                if wanted.mode & 0o700 != 0o700 {
+                    permitted(set_mode(&entry.path(), wanted.mode | 0o700))?;
+                }
+                let before = existing.as_ref().filter(|found| found.is_dir()).map(Owned::of);
+                if let Some(before) = before {
+                    self.applied.steps.push(Step::Changed { path: target.clone(), before });
+                } else {
                     if existing.is_some() {
                         self.keep(&relative)?;
                     }
-                    std::fs::create_dir(&target)?;
+                    private_fs::create_dir_all(&target)?;
                     self.applied.steps.push(Step::Created(target.clone()));
-                    std::fs::set_permissions(&target, meta.permissions())?;
                 }
                 self.walk(&entry.path(), &relative)?;
+                permitted(set_owner_and_mode(&target, wanted))?;
+                if let Some(before) = before {
+                    let writable = Owned { mode: before.mode | 0o700, ..before };
+                    self.applied.steps.push(Step::Changed { path: target, before: writable });
+                }
             } else {
                 if existing.is_some() {
                     self.keep(&relative)?;
