@@ -33,6 +33,7 @@ pub mod dns_check;
 pub mod edge_cache;
 pub mod git_token;
 pub mod github_app;
+pub mod host_claim;
 mod image_labels;
 mod instance;
 pub mod job;

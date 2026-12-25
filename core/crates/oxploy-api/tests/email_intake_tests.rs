@@ -419,3 +419,90 @@ async fn dkim_setup_leaves_a_foreign_record_until_confirmed() {
     let (status, answer) = fx.api("POST", &generate, None).await;
     assert_eq!(status, StatusCode::OK, "an Oxploy record needs no confirmation: {answer}");
 }
+
+fn relaxed(line: &str) -> String {
+    line.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn dkim_failure(raw: &[u8], public_key_b64: &str) -> Option<String> {
+    use rsa::pkcs8::DecodePublicKey;
+    use rsa::signature::Verifier;
+    use sha2::Digest;
+    let engine = base64::engine::general_purpose::STANDARD;
+    let message = String::from_utf8(raw.to_vec()).unwrap();
+    let (head, body) = message.split_once("\r\n\r\n").unwrap();
+    let head = head.replace("\r\n ", " ").replace("\r\n\t", " ");
+    let headers: Vec<(String, String)> = head
+        .split("\r\n")
+        .map(|line| line.split_once(':').unwrap())
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), relaxed(value)))
+        .collect();
+    let value_of = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
+    let signature = value_of("dkim-signature")?;
+    let tags: HashMap<&str, String> = signature
+        .split(';')
+        .filter_map(|tag| tag.trim().split_once('='))
+        .map(|(name, value)| (name, value.replace(' ', "")))
+        .collect();
+    let mut lines: Vec<String> = body
+        .split("\r\n")
+        .map(|line| {
+            let collapsed = relaxed(line);
+            if line.starts_with([' ', '\t']) && !collapsed.is_empty() {
+                format!(" {collapsed}")
+            } else {
+                collapsed
+            }
+        })
+        .collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let canonical = format!("{}\r\n", lines.join("\r\n"));
+    if engine.encode(sha2::Sha256::digest(canonical.as_bytes())) != tags["bh"] {
+        return Some("the body hash does not match the body".to_owned());
+    }
+    let mut signed = String::new();
+    for name in tags["h"].split(':') {
+        signed.push_str(&format!("{name}:{}\r\n", value_of(name)?));
+    }
+    let unsigned = signature.rsplit_once("b=").unwrap().0;
+    signed.push_str(&format!("dkim-signature:{unsigned}b="));
+    let der = engine.decode(public_key_b64).unwrap();
+    let key = rsa::RsaPublicKey::from_public_key_der(&der).unwrap();
+    let bytes = engine.decode(&tags["b"]).unwrap();
+    rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(key)
+        .verify(signed.as_bytes(), &rsa::pkcs1v15::Signature::try_from(bytes.as_slice()).unwrap())
+        .err()
+        .map(|_| "the signature does not match the headers".to_owned())
+}
+
+#[tokio::test]
+async fn the_dkim_signature_matches_the_message_that_is_sent() {
+    if skip_without_database().await {
+        return;
+    }
+    let fx = Fixture::new().await;
+    let (status, key) = fx.api("POST", &format!("{}/email/dkim/generate", fx.services), None).await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let public_key = key["dkim_public_key_b64"].as_str().unwrap();
+    let long = "a long subject that has to be folded over more than one line of the header, \u{e9}";
+    for (from_name, html, text) in [
+        ("Shop", "<p>one  two</p>\n\n", "one\n\n two \n"),
+        ("Shop, Inc.", "", "plain only, caf\u{e9}"),
+    ] {
+        let body = json!({"to": "ann@example.net", "subject": long, "html": html,
+            "text": text, "from_name": from_name});
+        let uri = format!("{}/email/messages", fx.services);
+        let (status, answer) = fx.api("POST", &uri, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["status"], "sent", "{answer}");
+        let raw = {
+            let sent = fx.fake.sent.lock().unwrap();
+            let data = sent.last().unwrap()["Content"]["Raw"]["Data"].as_str().unwrap().to_owned();
+            base64::engine::general_purpose::STANDARD.decode(data).unwrap()
+        };
+        assert!(String::from_utf8_lossy(&raw).contains("Content-Type: text/plain; charset=utf-8"));
+        assert_eq!(dkim_failure(&raw, public_key), None, "{}", String::from_utf8_lossy(&raw));
+    }
+}

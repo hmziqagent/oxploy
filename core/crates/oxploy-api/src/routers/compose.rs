@@ -1994,6 +1994,12 @@ pub(crate) async fn materialize_magic_variables(
         if domains.iter().any(|row| row.host == magic.host && row.path == magic.path) {
             continue;
         }
+        if let Some(organization) =
+            oxploy_jobs::host_claim::organization_of_environment(tx, &current.environment_id)
+                .await?
+        {
+            refuse_taken_host(tx, &magic.host, &organization).await?;
+        }
         domain::ActiveModel {
             domain_id: Set(oxploy_infra::db::services::core::generate_id()),
             host: Set(magic.host.clone()),
@@ -5178,6 +5184,15 @@ pub async fn deploy_template(
         true,
     )?;
 
+    if let Some(organization) =
+        oxploy_jobs::host_claim::organization_of_environment(&state.db, &environment_id).await?
+    {
+        let hosts = processed.iter().flat_map(|p| &p.domains).filter_map(|d| d.host.as_deref());
+        for host in hosts {
+            refuse_taken_host(&state.db, host, &organization).await?;
+        }
+    }
+
     // The compose holds the file this request resolved, so it is `raw` and
     // its deploy deploys that file: nothing is cloned (CMP-030).
     let mut compose = oxploy_infra::db::services::core::create_compose(
@@ -5290,6 +5305,17 @@ pub async fn deploy_template(
             deployment_id: deployment.deployment_id.clone(),
             status: "running".to_owned(),
         }))
+    }
+}
+
+async fn refuse_taken_host<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    host: &str,
+    organization_id: &str,
+) -> Result<(), ApiError> {
+    match oxploy_jobs::host_claim::host_taken(db, host, organization_id).await? {
+        Some(taken) => Err(ApiError::Conflict(format!("{host}: {taken}"))),
+        None => Ok(()),
     }
 }
 
