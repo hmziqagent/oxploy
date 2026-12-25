@@ -114,7 +114,7 @@ function cleanAppName(name: string): string {
 	return name.trim().replace(/ /g, "-").toLowerCase();
 }
 
-async function apiFetchList<T>(path: string): Promise<T[]> {
+export async function apiFetchList<T>(path: string): Promise<T[]> {
 	const res = await apiFetch<PaginatedData<T> | T[]>(path);
 	if (Array.isArray(res)) return res;
 	return res.data;

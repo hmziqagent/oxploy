@@ -12,7 +12,7 @@
 		DropdownMenuContent,
 		DropdownMenuItem,
 	} from "$lib/components/ui/dropdown-menu";
-	import type { Schema } from "$lib/api/client";
+	import type { Schema } from "$lib/api/generated";
 
 	// ── Types ────────────────────────────────────────────────────────────
 
