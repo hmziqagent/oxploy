@@ -394,7 +394,7 @@ pub async fn invite_member(
         oxploy_auth::VerificationKind::Invitation,
         &token.raw,
     );
-    if let Err(e) = send_invitation_email(&state, &body.email, &invite_url).await {
+    if let Err(e) = send_invitation_email(&state, &id, &body.email, &invite_url).await {
         tracing::warn!(error = %e, "failed to send invitation email");
     }
 
@@ -2545,49 +2545,26 @@ pub async fn activate_organization(
     })))
 }
 
-/// Send an invitation email using the first configured SMTP channel.
-async fn send_invitation_email(state: &AppState, to: &str, invite_url: &str) -> Result<(), String> {
-    use oxploy_infra::db::entities::email_notification;
-    let Some(config) = email_notification::Entity::find()
-        .one(&state.db)
-        .await
-        .map_err(|e| format!("db lookup: {e}"))?
-    else {
-        tracing::info!("no email notification channel configured — skipping invitation email");
-        return Ok(());
-    };
-
-    let email_sender = oxploy_notifications::channels::EmailSender::new(
-        oxploy_notifications::channels::EmailConfig {
-            smtp_server: config.smtp_server,
-            smtp_port: u16::try_from(config.smtp_port)
-                .map_err(|_| "smtp port out of range 0-65535".to_string())?,
-            username: config.username,
-            // Sealed at rest (P15.S03); a row stored before reads as it is.
-            password: crate::crypto::decrypt_value(
-                state.encryption_key.as_deref(),
-                &config.password,
-            )
-            .map_err(|e| format!("email password: {e}"))?,
-            from_address: config.from_address,
-            to_addresses: vec![to.to_owned()],
+async fn send_invitation_email(
+    state: &AppState,
+    organization_id: &str,
+    to: &str,
+    invite_url: &str,
+) -> Result<(), String> {
+    crate::account_mail::send(
+        state,
+        crate::account_mail::AccountMail {
+            to,
+            title: "You are invited to an Oxploy organization",
+            body: format!(
+                "Accept your invitation by clicking the link below:\n\n{invite_url}\n\nIf you were not expecting this, ignore this email."
+            ),
+            severity: oxploy_notifications::types::Severity::Info,
+            url: Some(invite_url),
+            organization_id: Some(organization_id),
         },
     )
-    .map_err(|e| format!("email sender: {e}"))?;
-
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "You are invited to an Oxploy organization".into(),
-        body: format!(
-            "Accept your invitation by clicking the link below:\n\n{invite_url}\n\nIf you were not expecting this, ignore this email."
-        ),
-        severity: oxploy_notifications::types::Severity::Info,
-        url: Some(invite_url.to_owned()),
-        fields: std::collections::BTreeMap::new(),
-        ..Default::default()
-    };
-
-    use oxploy_notifications::channels::NotificationSender;
-    email_sender.send(&message).await.map_err(|e| format!("send: {e}"))
+    .await
 }
 
 #[cfg(test)]

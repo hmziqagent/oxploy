@@ -1129,70 +1129,25 @@ pub async fn delete_own_account(
     ))
 }
 
-/// Send the account-deletion confirmation code via the first configured email
-/// channel (SMTP `email_notification` first, falling back to `resend`).
 async fn send_account_deletion_code_email(
     state: &AppState,
     to: &str,
     code: &str,
 ) -> Result<(), String> {
-    use oxploy_infra::db::entities::{email_notification, resend};
-    use oxploy_notifications::channels::NotificationSender;
-
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "Confirm Account Deletion".into(),
-        body: format!(
-            "Use this confirmation code to permanently delete your Oxploy account:\n\n{code}\n\nThis code expires in 15 minutes. If you did not request this, ignore this email."
-        ),
-        severity: oxploy_notifications::types::Severity::Warn,
-        url: None,
-        fields: std::collections::BTreeMap::new(),
-        ..Default::default()
-    };
-
-    if let Some(config) = email_notification::Entity::find()
-        .one(&state.db)
-        .await
-        .map_err(|e| format!("db lookup: {e}"))?
-    {
-        let sender = oxploy_notifications::channels::EmailSender::new(
-            oxploy_notifications::channels::EmailConfig {
-                smtp_server: config.smtp_server,
-                smtp_port: u16::try_from(config.smtp_port)
-                    .map_err(|_| "smtp port out of range 0-65535".to_string())?,
-                username: config.username,
-                // Sealed at rest (P15.S03); a row stored before reads as it is.
-                password: crate::crypto::decrypt_value(
-                    state.encryption_key.as_deref(),
-                    &config.password,
-                )
-                .map_err(|e| format!("email password: {e}"))?,
-                from_address: config.from_address,
-                to_addresses: vec![to.to_owned()],
-            },
-        )
-        .map_err(|e| format!("email sender: {e}"))?;
-        sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
-        return Ok(());
-    }
-
-    if let Some(config) =
-        resend::Entity::find().one(&state.db).await.map_err(|e| format!("db lookup: {e}"))?
-    {
-        let sender = oxploy_notifications::channels::ResendSender::new(
-            reqwest::Client::new(),
-            // Sealed at rest (P15.S03); a row stored before reads as it is.
-            crate::crypto::decrypt_value(state.encryption_key.as_deref(), &config.api_key)
-                .map_err(|e| format!("resend api key: {e}"))?,
-            config.from_address,
-            vec![to.to_owned()],
-        );
-        sender.send(&message).await.map_err(|e| format!("resend send: {e}"))?;
-        return Ok(());
-    }
-
-    tracing::info!("no email notification channel configured — skipping account deletion email");
-    Ok(())
+    crate::account_mail::send(
+        state,
+        crate::account_mail::AccountMail {
+            to,
+            title: "Confirm Account Deletion",
+            body: format!(
+                "Use this confirmation code to permanently delete your Oxploy account:\n\n{code}\n\nThis code expires in 15 minutes. If you did not request this, ignore this email."
+            ),
+            severity: oxploy_notifications::types::Severity::Warn,
+            url: None,
+            organization_id: None,
+        },
+    )
+    .await
 }
 
 /// Resolve the caller's current session id from the cookie (best-effort).
