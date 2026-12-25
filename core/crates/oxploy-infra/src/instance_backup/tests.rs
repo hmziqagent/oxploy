@@ -37,6 +37,7 @@ fn options(include_data_key: bool) -> ArchiveOptions {
         panel_version: "1.0.0".to_owned(),
         data_key: Some(KEY.to_owned()),
         include_data_key,
+        missing_database: None,
     }
 }
 
@@ -45,7 +46,8 @@ fn archive_of(root: &Path, include_data_key: bool) -> PathBuf {
     let dump = root.join("database.dump");
     std::fs::write(&dump, "PGDMP the rows").unwrap();
     let out = root.join("archive.tar");
-    write_archive(&data, &dump, &out, &options(include_data_key)).unwrap();
+    let file = std::fs::File::create(&out).unwrap();
+    write_archive(&data, Some(&dump), file, &options(include_data_key)).unwrap();
     out
 }
 
@@ -325,4 +327,192 @@ async fn the_dump_is_what_pg_dump_writes_and_is_for_its_owner_alone() {
 
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "PGDMP panel secret");
     assert_eq!(std::fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+fn supplementary_group() -> u32 {
+    let out = std::process::Command::new("id").arg("-G").output().unwrap().stdout;
+    let own = std::fs::metadata(tempfile::tempdir().unwrap().path()).unwrap();
+    String::from_utf8(out)
+        .unwrap()
+        .split_whitespace()
+        .map(|id| id.parse().unwrap())
+        .find(|id| *id != std::os::unix::fs::MetadataExt::gid(&own))
+        .unwrap_or(65_534)
+}
+
+fn owner_and_mode(path: &Path) -> (u32, u32, u32) {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::symlink_metadata(path).unwrap();
+    (meta.uid(), meta.gid(), meta.mode() & 0o7777)
+}
+
+fn give(path: &Path, group: u32, mode: u32) {
+    std::os::unix::fs::chown(path, None, Some(group)).unwrap();
+    set_mode(path, mode).unwrap();
+}
+
+const OWNED: [(&str, u32); 4] = [
+    ("compose/app", 0o2775),
+    ("compose/app/tool", 0o4750),
+    ("compose/app/shared", 0o1777),
+    ("compose/app/sealed", 0o500),
+];
+
+fn owned_data(root: &Path, group: u32) -> PathBuf {
+    let data = root.join("data");
+    put(&data, "compose/app/tool", "tool");
+    put(&data, "compose/app/shared/file", "shared");
+    put(&data, "compose/app/sealed/file", "sealed");
+    for (path, mode) in OWNED.iter().rev() {
+        give(&data.join(path), group, *mode);
+    }
+    std::os::unix::fs::symlink("tool", data.join("compose/app/link")).unwrap();
+    std::os::unix::fs::lchown(data.join("compose/app/link"), None, Some(group)).unwrap();
+    data
+}
+
+fn unseal(root: &Path) {
+    for dir in ["data", "target", "copy", "staging/data"] {
+        let sealed = root.join(dir).join("compose/app/sealed");
+        if sealed.is_dir() {
+            set_mode(&sealed, 0o700).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_restore_keeps_owners_and_every_mode_bit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let group = supplementary_group();
+    let data = owned_data(tmp.path(), group);
+    let archive = tmp.path().join("archive.tar");
+    let file = std::fs::File::create(&archive).unwrap();
+    write_archive(&data, None, file, &options(false)).unwrap();
+    let uid = owner_and_mode(&data).0;
+    for entry in tar::Archive::new(std::fs::File::open(&archive).unwrap()).entries().unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path().unwrap().into_owned();
+        if OWNED.iter().any(|(owned, _)| path == Path::new("data").join(owned)) {
+            let header = entry.header();
+            assert_eq!(header.uid().unwrap(), u64::from(uid));
+            assert_eq!(header.gid().unwrap(), u64::from(group));
+        }
+    }
+
+    let target = tmp.path().join("target");
+    put(&target, "compose/app/kept", "stays");
+    set_mode(&target.join("compose/app"), 0o700).unwrap();
+    let before = owner_and_mode(&target.join("compose/app"));
+    let unpacked = unpack(&archive, &tmp.path().join("staging")).unwrap();
+    let applied = apply_files(&unpacked.files, &target, &tmp.path().join("kept")).unwrap();
+    for (path, mode) in OWNED {
+        assert_eq!(owner_and_mode(&target.join(path)), (uid, group, mode), "{path}");
+    }
+    assert_eq!(owner_and_mode(&target.join("compose/app/link")).1, group);
+
+    let copy = tmp.path().join("copy");
+    apply::copy_tree(&target, &copy).unwrap();
+    for (path, mode) in OWNED {
+        assert_eq!(owner_and_mode(&copy.join(path)), (uid, group, mode), "copied {path}");
+    }
+    assert_eq!(owner_and_mode(&copy.join("compose/app/link")).1, group);
+
+    set_mode(&target.join("compose/app/sealed"), 0o700).unwrap();
+    applied.undo().unwrap();
+    assert_eq!(owner_and_mode(&target.join("compose/app")), before);
+    assert!(!target.join("compose/app/tool").exists());
+    unseal(tmp.path());
+}
+
+#[test]
+fn a_restore_that_may_not_change_owners_goes_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("old.tar");
+    let mut tar = tar::Builder::new(std::fs::File::create(&archive).unwrap());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(1);
+    header.set_mode(0o1644);
+    header.set_uid(54321);
+    header.set_gid(54321);
+    tar.append_data(&mut header, "./of-another", &b"x"[..]).unwrap();
+    tar.into_inner().unwrap();
+
+    let unpacked = unpack(&archive, &tmp.path().join("staging")).unwrap();
+    let target = tmp.path().join("target");
+    apply_files(&unpacked.files, &target, &tmp.path().join("kept")).unwrap();
+
+    assert_eq!(read(&target, "of-another"), "x");
+    assert_eq!(owner_and_mode(&target.join("of-another")).2, 0o1644);
+}
+
+#[test]
+fn names_that_are_not_utf8_are_archived_and_special_files_are_left_out() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let dir = std::ffi::OsStr::from_bytes(b"caf\xe9");
+    let file = std::ffi::OsStr::from_bytes(b"\xff.txt");
+    std::fs::create_dir_all(data.join(dir)).unwrap();
+    std::fs::write(data.join(dir).join(file), "bytes").unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(data.join("socket")).unwrap();
+
+    let archive = tmp.path().join("archive.tar");
+    let out = std::fs::File::create(&archive).unwrap();
+    let manifest = write_archive(&data, None, out, &options(false)).unwrap();
+    assert_eq!(manifest.files.len(), 1);
+    assert!(manifest.warnings.iter().any(|warning| warning.starts_with("socket ")));
+
+    let unpacked = unpack(&archive, &tmp.path().join("staging")).unwrap();
+    let target = tmp.path().join("target");
+    apply_files(&unpacked.files, &target, &tmp.path().join("kept")).unwrap();
+    assert_eq!(std::fs::read_to_string(target.join(dir).join(file)).unwrap(), "bytes");
+}
+
+#[tokio::test]
+async fn an_archive_without_a_dump_restores_the_files_alone() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut target = target("/bin/false").await;
+    let data = target.tmp.path().join("data");
+    let out = std::fs::File::create(&target.options.archive).unwrap();
+    let mut without = options(false);
+    without.missing_database = Some("no pg_dump".to_owned());
+    let manifest = write_archive(&data, None, out, &without).unwrap();
+    assert!(manifest.database.is_none());
+    assert_eq!(manifest.warnings, ["the database is not in this backup: no pg_dump"]);
+    target.options.data_key = None;
+
+    let report = restore_instance(&target.options).await.unwrap();
+
+    assert!(!report.database && !report.key_written);
+    assert_eq!(report.previous_database, None);
+    assert!(has_marker(&target.options.database_url).await);
+    assert_eq!(read(&target.options.data_dir, "traefik/acme.json"), "certificates");
+    drop_all(&target).await;
+}
+
+#[tokio::test]
+async fn only_a_missing_or_older_pg_dump_is_no_dump_tool() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let url = "postgres://panel:secret@db.invalid:5432/oxploy";
+    let out = tmp.path().join("database.dump");
+    let database = PanelDatabase::detect(url, Some(tmp.path().to_path_buf())).await.unwrap();
+    let dumped = |error: &str| {
+        let pg_dump = tmp.path().join("pg_dump");
+        std::fs::write(&pg_dump, format!("#!/bin/sh\necho '{error}' >&2\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&pg_dump, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+
+    let missing = database.dump(&out).await.unwrap_err();
+    assert!(matches!(missing, InstanceBackupError::NoDumpTool(_)), "{missing}");
+    dumped("pg_dump: error: aborting because of server version mismatch");
+    let older = database.dump(&out).await.unwrap_err();
+    assert!(matches!(older, InstanceBackupError::NoDumpTool(_)), "{older}");
+    dumped("pg_dump: error: password authentication failed");
+    let refused = database.dump(&out).await.unwrap_err();
+    assert!(matches!(refused, InstanceBackupError::Refused(_)), "{refused}");
 }

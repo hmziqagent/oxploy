@@ -57,7 +57,7 @@ use oxploy_infra::db::services::infra::{
 };
 use oxploy_infra::docker::{AttachedContainer, AttachedExec, DockerClient, ExecChunk};
 use oxploy_infra::error::InfraError;
-use oxploy_infra::instance_backup::{self, ArchiveOptions, PanelDatabase};
+use oxploy_infra::instance_backup::{self, ArchiveOptions, InstanceBackupError, PanelDatabase};
 use oxploy_infra::private_fs;
 use oxploy_infra::s3::{ObjectStore, S3Service};
 use oxploy_infra::server::ServerContext;
@@ -2777,6 +2777,21 @@ fn instance_error(e: &instance_backup::InstanceBackupError) -> JobError {
     JobError::Other(e.to_string())
 }
 
+struct Chunks(tokio::sync::mpsc::Sender<Vec<u8>>);
+
+impl std::io::Write for Chunks {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .blocking_send(bytes.to_vec())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 async fn archive_instance(
     s3: &ObjectStore,
     s3_key: &str,
@@ -2786,63 +2801,70 @@ async fn archive_instance(
     database: &PanelDatabase,
     log: &Log<'_>,
 ) -> JobResult<u64> {
-    use tokio::io::AsyncReadExt as _;
-
-    let dump = work.join("database.dump");
+    let path = work.join("database.dump");
     log.say(format!("Dumping the database {}", database.name())).await;
-    database.dump(&dump).await.map_err(|e| instance_error(&e))?;
+    let (dump, missing_database) = match database.dump(&path).await {
+        Ok(()) => (Some(path), None),
+        Err(InstanceBackupError::NoDumpTool(reason)) => {
+            warn!(reason = %reason, "the panel's database is not in the backup");
+            log.say(format!(
+                "Warning: the database is NOT in this backup, only the files are: {reason}"
+            ))
+            .await;
+            (None, Some(reason))
+        }
+        Err(e) => return Err(instance_error(&e)),
+    };
 
-    let archive = work.join("archive.tar");
     log.say(format!("Archiving {}", data_dir.display())).await;
     let options = ArchiveOptions {
         panel_version: env!("CARGO_PKG_VERSION").to_owned(),
         data_key: std::env::var("OXPLOY_DATA_KEY").ok(),
         include_data_key: job.include_encryption_key,
+        missing_database,
     };
-    let (source, out) = (data_dir.to_path_buf(), archive.clone());
-    let manifest = tokio::task::spawn_blocking(move || {
-        instance_backup::write_archive(&source, &dump, &out, &options)
-    })
-    .await
-    .map_err(|e| JobError::Other(format!("the archive task ended: {e}")))?
-    .map_err(|e| instance_error(&e))?;
-    log.say(format!(
-        "Archived {} files and a database dump of {}",
-        manifest.files.len(),
-        size(manifest.database.size)
-    ))
-    .await;
-
-    let read_error =
-        |e: std::io::Error| JobError::Other(format!("failed reading the archive: {e}"));
-    let mut file = tokio::fs::File::open(&archive).await.map_err(read_error)?;
+    let (sender, mut chunks) = tokio::sync::mpsc::channel(4);
+    let source = data_dir.to_path_buf();
+    let archiving = tokio::task::spawn_blocking(move || {
+        instance_backup::write_archive(&source, dump.as_deref(), Chunks(sender), &options)
+    });
     let mut uploader = s3.start_stream_upload(s3_key);
     let mut noted = Noted::default();
-    let mut buf = vec![0u8; 65_536];
-    loop {
-        let read = match file.read(&mut buf).await {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(e) => {
-                uploader.abort().await;
-                return Err(read_error(e));
-            }
-        };
-        if let Err(e) = uploader.write_chunk(&buf[..read]).await {
+    while let Some(chunk) = chunks.recv().await {
+        if let Err(e) = uploader.write_chunk(&chunk).await {
             uploader.abort().await;
             return Err(JobError::S3(e));
         }
-        if let Some(line) = noted.streamed(read) {
+        if let Some(line) = noted.streamed(chunk.len()) {
             log.say(line).await;
         }
     }
+    let manifest = match archiving.await {
+        Ok(Ok(manifest)) => manifest,
+        Ok(Err(e)) => {
+            uploader.abort().await;
+            return Err(instance_error(&e));
+        }
+        Err(e) => {
+            uploader.abort().await;
+            return Err(JobError::Other(format!("the archive task ended: {e}")));
+        }
+    };
     let size_bytes = uploader.finish().await.map_err(JobError::S3)?;
+    for warning in &manifest.warnings {
+        log.say(format!("Warning: {warning}")).await;
+    }
+    let dumped = manifest.database.as_ref().map_or_else(
+        || "and no database".to_owned(),
+        |dump| format!("and a database dump of {}", size(dump.size)),
+    );
+    log.say(format!("Archived {} files {dumped}", manifest.files.len())).await;
     info!(size_bytes, "web-server backup streamed to the destination");
     Ok(size_bytes)
 }
 
 #[cfg(test)]
-#[allow(clippy::case_sensitive_file_extension_comparisons)]
+#[allow(clippy::case_sensitive_file_extension_comparisons, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -2976,6 +2998,68 @@ mod tests {
         assert!(args.contains(&"tar"));
         assert!(args.contains(&"/volume_data"));
         assert_eq!(image, "alpine");
+    }
+
+    async fn archived(pg_dump: Option<&str>) -> (tempfile::TempDir, JobResult<u64>, String) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data = tmp.path().join("data");
+        let work = data.join(instance_backup::WORK_DIR).join("run");
+        let bin = tmp.path().join("bin");
+        for dir in [&work, &bin, &data.join("traefik")] {
+            std::fs::create_dir_all(dir).expect("directory");
+        }
+        std::fs::write(data.join("traefik/acme.json"), "certificates").expect("file");
+        if let Some(script) = pg_dump {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = bin.join("pg_dump");
+            std::fs::write(&path, script).expect("script");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        }
+        let database =
+            PanelDatabase::detect("postgres://panel:secret@db.invalid/oxploy", Some(bin))
+                .await
+                .expect("database");
+        let s3 = ObjectStore::Local(oxploy_infra::s3::LocalStore::new(tmp.path().join("store")));
+        let mut job = make_backup_job();
+        job.backup_type = "web-server".to_owned();
+        let log_path = tmp.path().join("log");
+        let path = log_path.to_string_lossy().into_owned();
+        let outcome = archive_instance(
+            &s3,
+            "a/web-server/1.dump",
+            &job,
+            &data,
+            &work,
+            &database,
+            &Log::new(&path),
+        )
+        .await;
+        assert!(!work.join("archive.tar").exists(), "the archive is streamed, not staged");
+        let log = std::fs::read_to_string(log_path).unwrap_or_default();
+        (tmp, outcome, log)
+    }
+
+    #[tokio::test]
+    async fn without_a_pg_dump_the_files_are_still_backed_up() {
+        let (tmp, outcome, log) = archived(None).await;
+
+        let bytes = outcome.expect("the backup");
+        let archive = tmp.path().join("store/a/web-server/1.dump");
+        assert_eq!(std::fs::metadata(&archive).expect("archive").len(), bytes);
+        let unpacked = instance_backup::unpack(&archive, &tmp.path().join("out")).expect("unpack");
+        assert!(unpacked.dump.is_none());
+        assert!(unpacked.files.join("traefik/acme.json").is_file());
+        assert!(unpacked.manifest.expect("manifest").warnings[0].contains("pg_dump"));
+        assert!(log.contains("the database is NOT in this backup"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_dump_that_fails_fails_the_backup() {
+        let (tmp, outcome, _) =
+            archived(Some("#!/bin/sh\necho 'password authentication failed' >&2\nexit 1\n")).await;
+
+        assert!(outcome.is_err());
+        assert!(!tmp.path().join("store/a/web-server/1.dump").exists());
     }
 }
 

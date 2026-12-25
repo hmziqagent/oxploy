@@ -523,12 +523,9 @@ async fn channel_projects(
     if ids.is_empty() {
         return Ok(None);
     }
-    let found = project::Entity::find()
-        .filter(project::Column::ProjectId.is_in(ids.clone()))
-        .filter(project::Column::OrganizationId.eq(organization_id))
-        .all(db)
-        .await?;
-    if found.len() != ids.len() {
+    let mut found =
+        project::Entity::find().filter(project::Column::ProjectId.is_in(ids)).all(db).await?;
+    if found.iter().any(|project| project.organization_id != organization_id) {
         return Err(ApiError::Validation {
             fields: std::iter::once((
                 "project_ids".to_owned(),
@@ -537,6 +534,8 @@ async fn channel_projects(
             .collect(),
         });
     }
+    found.sort_by(|a, b| a.project_id.cmp(&b.project_id));
+    let ids: Vec<String> = found.into_iter().map(|project| project.project_id).collect();
     Ok(Some(serde_json::json!(ids)))
 }
 

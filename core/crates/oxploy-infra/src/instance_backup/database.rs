@@ -10,6 +10,21 @@ use crate::docker::{DockerClient, ExecChunk};
 use crate::private_fs;
 use crate::update::{DatabaseUrl, database_container, parse_database_url};
 
+const CLIENTS: &str = "/usr/lib/postgresql";
+
+fn client_for(root: &Path, server: u32) -> Option<PathBuf> {
+    std::fs::read_dir(root)
+        .ok()?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let major: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let bin = entry.path().join("bin");
+            (major >= server && bin.join("pg_dump").is_file()).then_some((major, bin))
+        })
+        .min_by_key(|(major, _)| *major)
+        .map(|(_, bin)| bin)
+}
+
 static PANEL_DATABASE_URL: OnceLock<String> = OnceLock::new();
 
 /// Tell which database the panel runs on.
@@ -116,18 +131,36 @@ impl PanelDatabase {
             .env("PGPORT", self.parsed.port.to_string())
             .env("PGUSER", &self.parsed.user)
             .env("PGPASSWORD", self.parsed.password.as_deref().unwrap_or(""))
+            .env("LC_MESSAGES", "C")
             .kill_on_drop(true);
         command
     }
 
-    fn unavailable(&self, program: &str, e: &std::io::Error) -> InstanceBackupError {
+    fn unavailable(&self, program: &str, e: &std::io::Error) -> String {
         let searched = self.searched.as_deref().map_or_else(String::new, |reason| {
             format!("; no database container was found ({reason})")
         });
-        refused(format!("{program} could not be run: {e}{searched}"))
+        format!("{program} could not be run: {e}{searched}")
+    }
+
+    async fn matching_client(&self) -> Option<PathBuf> {
+        let mut options = sea_orm::ConnectOptions::new(self.url.clone());
+        options.max_connections(1).sqlx_logging(false);
+        let database = Database::connect(options).await.ok()?;
+        let row = database
+            .query_one(Statement::from_string(DatabaseBackend::Postgres, "SHOW server_version_num"))
+            .await;
+        let _ = database.close().await;
+        let version: String = row.ok()??.try_get("", "server_version_num").ok()?;
+        client_for(Path::new(CLIENTS), version.parse::<u32>().ok()? / 10_000)
     }
 
     /// Dump the database as one consistent snapshot into `path`.
+    ///
+    /// # Errors
+    ///
+    /// [`InstanceBackupError::NoDumpTool`] when the database is not in a container of the
+    /// panel and no `pg_dump` of this host can dump its server.
     pub async fn dump(&self, path: &Path) -> Result<(), InstanceBackupError> {
         let mut file = tokio::fs::File::from_std(private_fs::create_file(path)?);
         let name = self.parsed.name.as_str();
@@ -154,6 +187,10 @@ impl PanelDatabase {
                 (exec.finish().await.map_err(database_error)?, stderr)
             }
             Tool::Local(bin_dir) => {
+                let bin_dir = match bin_dir {
+                    Some(dir) => Some(dir.clone()),
+                    None => self.matching_client().await,
+                };
                 let mut child = self
                     .command(bin_dir.as_deref(), "pg_dump")
                     .args(["--format=custom", "--dbname", name])
@@ -161,7 +198,9 @@ impl PanelDatabase {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()
-                    .map_err(|e| self.unavailable("pg_dump", &e))?;
+                    .map_err(|e| {
+                        InstanceBackupError::NoDumpTool(self.unavailable("pg_dump", &e))
+                    })?;
                 let mut out =
                     child.stdout.take().ok_or_else(|| refused("pg_dump has no output"))?;
                 let mut err =
@@ -176,6 +215,12 @@ impl PanelDatabase {
             }
         };
         file.flush().await?;
+        if matches!(self.tool, Tool::Local(_))
+            && code != 0
+            && stderr.contains("server version mismatch")
+        {
+            return Err(InstanceBackupError::NoDumpTool(stderr.trim().to_owned()));
+        }
         if code != 0 || !starts_like_a_dump(path)? {
             return Err(refused(format!(
                 "the panel's database could not be dumped (pg_dump ended with code {code}): {}",
@@ -200,6 +245,10 @@ impl PanelDatabase {
                 (result.exit_code, result.stderr)
             }
             Tool::Local(bin_dir) => {
+                let bin_dir = match bin_dir {
+                    Some(dir) => Some(dir.clone()),
+                    None => self.matching_client().await,
+                };
                 let output = self
                     .command(bin_dir.as_deref(), "pg_restore")
                     .args(options)
@@ -207,7 +256,7 @@ impl PanelDatabase {
                     .stdin(Stdio::from(dump.into_std().await))
                     .output()
                     .await
-                    .map_err(|e| self.unavailable("pg_restore", &e))?;
+                    .map_err(|e| refused(self.unavailable("pg_restore", &e)))?;
                 (
                     i64::from(output.status.code().unwrap_or(-1)),
                     String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -328,6 +377,7 @@ impl PanelDatabase {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -338,5 +388,19 @@ mod tests {
             Some("postgres://u:p%40@h:5432/postgres?sslmode=disable")
         );
         assert_eq!(derived_name(&"a".repeat(70), "_x").len(), 63);
+    }
+
+    #[test]
+    fn the_oldest_client_that_covers_the_server_is_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        for major in ["16", "18", "17"] {
+            let bin = tmp.path().join(major).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(bin.join("pg_dump"), "").unwrap();
+        }
+        let used = |server| client_for(tmp.path(), server);
+        assert_eq!(used(14), Some(tmp.path().join("16/bin")));
+        assert_eq!(used(17), Some(tmp.path().join("17/bin")));
+        assert_eq!(used(19), None);
     }
 }

@@ -883,10 +883,7 @@ pub async fn list_volume_backup_executions(
     Query(query): Query<ListVolumeBackupExecutionsQuery>,
 ) -> Result<Json<PaginatedResponse<VolumeBackupExecutionResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::VolumeBackup)?;
-    if oxploy_infra::db::services::infra::find_volume_backup_by_id(&state.db, &id).await?.is_none()
-    {
-        return Err(ApiError::NotFound(format!("volume backup {id} not found")));
-    }
+    volume_backup_for(&auth, &state.db, &id, Action::Read).await?;
     let params = PaginationParams {
         page: query.page.unwrap_or(1).max(1),
         per_page: query.per_page.unwrap_or(50).clamp(1, 200),

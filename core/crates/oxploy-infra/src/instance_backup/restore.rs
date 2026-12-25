@@ -72,18 +72,20 @@ fn matching_key(
         unpacked.data_key.clone(),
         key_in_file(&data_dir.join(DATA_KEY_FILE)),
     ];
-    candidates
+    let found = candidates
         .into_iter()
         .flatten()
         .map(|key| key.trim().to_owned())
-        .find(|key| key_fingerprint(key) == wanted)
-        .map(Some)
-        .ok_or_else(|| {
-            refused(
-                "the secrets in this backup are sealed under a data key that was not given: pass \
-                 the OXPLOY_DATA_KEY of the panel that made the backup",
-            )
-        })
+        .find(|key| key_fingerprint(key) == wanted);
+    if unpacked.dump.is_none() {
+        return Ok(found.filter(|_| key_in_file(&data_dir.join(DATA_KEY_FILE)).is_none()));
+    }
+    found.map(Some).ok_or_else(|| {
+        refused(
+            "the secrets in this backup are sealed under a data key that was not given: pass \
+             the OXPLOY_DATA_KEY of the panel that made the backup",
+        )
+    })
 }
 
 fn write_key(data_dir: &Path, kept: &Path, key: &str) -> Result<bool, InstanceBackupError> {

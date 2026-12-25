@@ -46,6 +46,9 @@ pub enum InstanceBackupError {
     /// A database operation failed.
     #[error("{0}")]
     Database(String),
+    /// No `pg_dump` on this host can dump the database server.
+    #[error("{0}")]
+    NoDumpTool(String),
 }
 
 fn refused(reason: impl Into<String>) -> InstanceBackupError {
@@ -66,6 +69,27 @@ pub struct FileEntry {
     /// The target, for a link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// The bytes of a path that is not UTF-8, in hex; `path` is then only for reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
+}
+
+impl FileEntry {
+    fn new(path: &Path, size: u64, sha256: String, link: Option<String>) -> Self {
+        let raw = path.to_str().is_none().then(|| hex::encode(path.as_os_str().as_encoded_bytes()));
+        Self { path: path.to_string_lossy().into_owned(), size, sha256, link, raw }
+    }
+
+    fn relative(&self) -> Result<PathBuf, InstanceBackupError> {
+        #[cfg(unix)]
+        if let Some(raw) = &self.raw {
+            use std::os::unix::ffi::OsStringExt as _;
+            let bytes = hex::decode(raw)
+                .map_err(|_| refused(format!("the manifest misnames {}", self.path)))?;
+            return safe_path(Path::new(&std::ffi::OsString::from_vec(bytes)));
+        }
+        safe_path(Path::new(&self.path))
+    }
 }
 
 /// What an archive holds.
@@ -79,14 +103,18 @@ pub struct Manifest {
     pub panel_version: String,
     /// When it was written.
     pub created_at: String,
-    /// The database dump.
-    pub database: FileEntry,
+    /// The database dump, unless the database could not be dumped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<FileEntry>,
     /// The files of the data directory.
     pub files: Vec<FileEntry>,
     /// Identifies the data key without revealing it.
     pub data_key_fingerprint: Option<String>,
     /// Whether the archive holds the data key.
     pub includes_data_key: bool,
+    /// What is missing from the archive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// What to write into an archive.
@@ -98,6 +126,8 @@ pub struct ArchiveOptions {
     pub data_key: Option<String>,
     /// Whether the key goes into the archive.
     pub include_data_key: bool,
+    /// Why there is no database dump, when there is none.
+    pub missing_database: Option<String>,
 }
 
 /// Identifies a data key without revealing it.
@@ -149,15 +179,14 @@ fn hash_file(path: &Path) -> io::Result<(u64, String)> {
 
 fn append_file<W: Write>(
     tar: &mut tar::Builder<W>,
-    name: &str,
-    source: &Path,
+    name: &Path,
+    source: File,
     meta: &std::fs::Metadata,
 ) -> io::Result<(u64, String)> {
     let mut header = tar::Header::new_gnu();
     header.set_metadata(meta);
     header.set_size(meta.len());
-    let mut reader =
-        Hashing { inner: File::open(source)?, hasher: Sha256::new(), left: meta.len() };
+    let mut reader = Hashing { inner: source, hasher: Sha256::new(), left: meta.len() };
     tar.append_data(&mut header, name, &mut reader)?;
     Ok((meta.len(), hex::encode(reader.hasher.finalize())))
 }
@@ -170,16 +199,19 @@ fn append_bytes<W: Write>(tar: &mut tar::Builder<W>, name: &str, bytes: &[u8]) -
     tar.append_data(&mut header, name, bytes)
 }
 
-fn left_out(relative: &[String], include_key: bool) -> bool {
-    let Some(name) = relative.last() else { return false };
-    let top = relative.len() == 1;
+fn left_out(relative: &Path, include_key: bool) -> bool {
+    let Some(name) = relative.file_name() else { return false };
+    let mut parts = relative.components();
+    let first = parts.next();
+    let top = parts.next().is_none();
+    let bytes = name.as_encoded_bytes();
     let transient = top
         && (name == "monitoring"
             || name == WORK_DIR
-            || name.starts_with(".restore-staging")
-            || name.starts_with("restore-backup-"));
+            || bytes.starts_with(b".restore-staging")
+            || bytes.starts_with(b"restore-backup-"));
     let own_archives =
-        name == "web-server" && relative.first().is_some_and(|d| d == "local-backups");
+        name == "web-server" && first.is_some_and(|d| d.as_os_str() == "local-backups");
     let key = !include_key && (name == DATA_KEY_FILE || name == ".env.oxploy");
     transient || own_archives || key
 }
@@ -193,89 +225,112 @@ fn holds_key(path: &Path, size: u64, key: Option<&str>) -> io::Result<bool> {
     Ok(bytes.windows(key.len()).any(|window| window.eq_ignore_ascii_case(key.as_bytes())))
 }
 
-fn append_dir<W: Write>(
-    tar: &mut tar::Builder<W>,
-    dir: &Path,
-    relative: &mut Vec<String>,
-    options: &ArchiveOptions,
-    files: &mut Vec<FileEntry>,
-) -> Result<(), InstanceBackupError> {
-    let mut entries = std::fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    for entry in entries {
-        let name = entry.file_name().into_string().map_err(|name| {
-            refused(format!(
-                "the file name {} under {} is not UTF-8",
-                name.display(),
-                dir.display()
-            ))
-        })?;
-        relative.push(name);
-        if !left_out(relative, options.include_data_key) {
+struct Walk<'a> {
+    options: &'a ArchiveOptions,
+    files: Vec<FileEntry>,
+    warnings: Vec<String>,
+}
+
+fn unless_gone<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+impl Walk<'_> {
+    fn dir<W: Write>(
+        &mut self,
+        tar: &mut tar::Builder<W>,
+        dir: &Path,
+        relative: &Path,
+    ) -> Result<(), InstanceBackupError> {
+        let Some(entries) = unless_gone(std::fs::read_dir(dir))? else { return Ok(()) };
+        let mut entries = entries.collect::<io::Result<Vec<_>>>()?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let relative = relative.join(entry.file_name());
+            if left_out(&relative, self.options.include_data_key) {
+                continue;
+            }
             let source = entry.path();
-            let meta = match std::fs::symlink_metadata(&source) {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    relative.pop();
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
-            };
-            let path = relative.join("/");
-            let in_tar = format!("{DATA}/{path}");
+            let Some(meta) = unless_gone(std::fs::symlink_metadata(&source))? else { continue };
+            let in_tar = Path::new(DATA).join(&relative);
             if meta.is_dir() {
                 let mut header = tar::Header::new_gnu();
                 header.set_metadata(&meta);
                 header.set_size(0);
-                tar.append_data(&mut header, format!("{in_tar}/"), io::empty())?;
-                append_dir(tar, &source, relative, options, files)?;
+                let mut name = in_tar.into_os_string();
+                name.push("/");
+                tar.append_data(&mut header, PathBuf::from(name), io::empty())?;
+                self.dir(tar, &source, &relative)?;
             } else if meta.is_symlink() {
-                let target = std::fs::read_link(&source)?;
+                let Some(target) = unless_gone(std::fs::read_link(&source))? else { continue };
                 let mut header = tar::Header::new_gnu();
                 header.set_metadata(&meta);
                 header.set_size(0);
                 tar.append_link(&mut header, &in_tar, &target)?;
                 let link = target.to_string_lossy().into_owned();
-                files.push(FileEntry { path, size: 0, sha256: String::new(), link: Some(link) });
-            } else if meta.is_file()
-                && (options.include_data_key
-                    || !holds_key(&source, meta.len(), options.data_key.as_deref())?)
-            {
-                let (size, sha256) = append_file(tar, &in_tar, &source, &meta)?;
-                files.push(FileEntry { path, size, sha256, link: None });
+                self.files.push(FileEntry::new(&relative, 0, String::new(), Some(link)));
+            } else if meta.is_file() {
+                let key = self.options.data_key.as_deref();
+                let holds = !self.options.include_data_key
+                    && unless_gone(holds_key(&source, meta.len(), key))?.unwrap_or(false);
+                let Some(file) = unless_gone(File::open(&source))? else { continue };
+                if !holds {
+                    let (size, sha256) = append_file(tar, &in_tar, file, &meta)?;
+                    self.files.push(FileEntry::new(&relative, size, sha256, None));
+                }
+            } else {
+                self.warnings.push(format!(
+                    "{} is a socket or another special file and is not in the backup",
+                    relative.display()
+                ));
             }
         }
-        relative.pop();
+        Ok(())
     }
-    Ok(())
 }
 
-/// Write the data directory and a database dump as one archive.
-pub fn write_archive(
+/// Write the data directory, and the database dump when there is one, as one archive.
+pub fn write_archive<W: Write>(
     data_dir: &Path,
-    dump: &Path,
-    out: &Path,
+    dump: Option<&Path>,
+    out: W,
     options: &ArchiveOptions,
 ) -> Result<Manifest, InstanceBackupError> {
-    let mut tar = tar::Builder::new(io::BufWriter::new(private_fs::create_file(out)?));
-    let mut files = Vec::new();
-    append_dir(&mut tar, data_dir, &mut Vec::new(), options, &mut files)?;
-    let meta = std::fs::metadata(dump)?;
-    let (size, sha256) = append_file(&mut tar, DUMP, dump, &meta)?;
+    let mut tar = tar::Builder::new(io::BufWriter::with_capacity(65_536, out));
+    let mut walk = Walk { options, files: Vec::new(), warnings: Vec::new() };
+    walk.dir(&mut tar, data_dir, Path::new(""))?;
+    let database = match dump {
+        Some(dump) => {
+            let file = File::open(dump)?;
+            let meta = file.metadata()?;
+            let (size, sha256) = append_file(&mut tar, Path::new(DUMP), file, &meta)?;
+            Some(FileEntry::new(Path::new(DUMP), size, sha256, None))
+        }
+        None => None,
+    };
     let key = options.data_key.as_deref().map(str::trim).filter(|key| !key.is_empty());
     let exported = key.filter(|_| options.include_data_key);
     if let Some(key) = exported {
         append_bytes(&mut tar, KEY_ENTRY, key.as_bytes())?;
+    }
+    let mut warnings = walk.warnings;
+    if let Some(reason) = &options.missing_database {
+        warnings.push(format!("the database is not in this backup: {reason}"));
     }
     let manifest = Manifest {
         format: FORMAT.to_owned(),
         version: VERSION,
         panel_version: options.panel_version.clone(),
         created_at: chrono::Utc::now().to_rfc3339(),
-        database: FileEntry { path: DUMP.to_owned(), size, sha256, link: None },
-        files,
+        database,
+        files: walk.files,
         data_key_fingerprint: key.map(key_fingerprint),
         includes_data_key: exported.is_some(),
+        warnings,
     };
     let text = serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?;
     append_bytes(&mut tar, MANIFEST, &text)?;
@@ -329,9 +384,52 @@ fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o777))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7777))?;
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Owned {
+    uid: Option<u32>,
+    gid: Option<u32>,
+    mode: u32,
+}
+
+impl Owned {
+    #[cfg(unix)]
+    fn of(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        Self { uid: Some(meta.uid()), gid: Some(meta.gid()), mode: meta.mode() & 0o7777 }
+    }
+
+    fn in_header(header: &tar::Header) -> io::Result<Self> {
+        let id = |id: io::Result<u64>| id.ok().and_then(|id| u32::try_from(id).ok());
+        Ok(Self { uid: id(header.uid()), gid: id(header.gid()), mode: header.mode()? & 0o7777 })
+    }
+}
+
+/// Give `path` itself to its owner; `false` when this process may not.
+fn set_owner(path: &Path, owner: Owned) -> io::Result<bool> {
+    #[cfg(unix)]
+    match std::os::unix::fs::lchown(path, owner.uid, owner.gid) {
+        Ok(()) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(true)
+}
+
+fn set_owner_and_mode(path: &Path, owned: Owned) -> io::Result<()> {
+    let given = set_owner(path, owned)?;
+    set_mode(path, if given { owned.mode } else { owned.mode & !0o6000 })
 }
 
 enum Link {
@@ -352,10 +450,10 @@ fn extract(archive: &Path, into: &Path) -> Result<(), InstanceBackupError> {
         }
         let target = into.join(&path);
         let kind = entry.header().entry_type();
-        let mode = entry.header().mode().map_err(damaged)?;
+        let owned = Owned::in_header(entry.header()).map_err(damaged)?;
         if kind.is_dir() {
             private_fs::create_dir_all(&target)?;
-            directories.insert(target, mode);
+            directories.insert(target, owned);
             continue;
         }
         if let Some(parent) = target.parent() {
@@ -368,26 +466,25 @@ fn extract(archive: &Path, into: &Path) -> Result<(), InstanceBackupError> {
             if !kind.is_gnu_sparse() && written != size {
                 return Err(refused(format!("the archive ends inside {}", path.display())));
             }
-            set_mode(&target, mode)?;
+            drop(file);
+            set_owner_and_mode(&target, owned)?;
         } else if kind.is_symlink() || kind.is_hard_link() {
             let name = entry
                 .link_name()
                 .map_err(damaged)?
                 .ok_or_else(|| refused(format!("the link {} names nothing", path.display())))?
                 .into_owned();
-            links.push((
-                target,
-                if kind.is_symlink() {
-                    Link::Symbolic(name)
-                } else {
-                    Link::Hard(into.join(safe_path(&name)?))
-                },
-            ));
-        } else if !kind.is_fifo() {
-            return Err(refused(format!("the archive holds a device: {}", path.display())));
+            let link = if kind.is_symlink() {
+                Link::Symbolic(name)
+            } else {
+                Link::Hard(into.join(safe_path(&name)?))
+            };
+            links.push((target, link, owned));
+        } else {
+            tracing::warn!(path = %path.display(), "a special file of the archive was skipped");
         }
     }
-    for (target, link) in &links {
+    for (target, link, owned) in &links {
         if let Link::Hard(source) = link {
             if !std::fs::symlink_metadata(source).is_ok_and(|meta| meta.is_file()) {
                 return Err(refused(format!(
@@ -396,16 +493,18 @@ fn extract(archive: &Path, into: &Path) -> Result<(), InstanceBackupError> {
                 )));
             }
             std::fs::copy(source, target)?;
+            set_owner_and_mode(target, *owned)?;
         }
     }
-    for (target, link) in &links {
+    for (target, link, owned) in &links {
         if let Link::Symbolic(name) = link {
             #[cfg(unix)]
             std::os::unix::fs::symlink(name, target)?;
+            set_owner(target, *owned)?;
         }
     }
-    for (directory, mode) in directories.iter().rev() {
-        set_mode(directory, mode | 0o700)?;
+    for (directory, owned) in directories.iter().rev() {
+        set_owner_and_mode(directory, *owned)?;
     }
     Ok(())
 }
@@ -413,14 +512,14 @@ fn extract(archive: &Path, into: &Path) -> Result<(), InstanceBackupError> {
 fn listed_under(
     root: &Path,
     dir: &Path,
-    found: &mut BTreeSet<String>,
+    found: &mut BTreeSet<PathBuf>,
 ) -> Result<(), InstanceBackupError> {
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
         if std::fs::symlink_metadata(&path)?.is_dir() {
             listed_under(root, &path, found)?;
         } else if let Ok(relative) = path.strip_prefix(root) {
-            found.insert(relative.to_string_lossy().into_owned());
+            found.insert(relative.to_path_buf());
         }
     }
     Ok(())
@@ -442,14 +541,14 @@ fn verify(root: &Path, manifest: &Manifest) -> Result<(), InstanceBackupError> {
     let data = root.join(DATA);
     let mut expected = BTreeSet::new();
     for entry in &manifest.files {
-        let relative = safe_path(Path::new(&entry.path))?;
+        let relative = entry.relative()?;
         if !matches_entry(&data.join(&relative), entry)? {
             return Err(refused(format!(
                 "{} is missing from the archive or differs from its checksum",
                 entry.path
             )));
         }
-        expected.insert(entry.path.clone());
+        expected.insert(relative);
     }
     let mut found = BTreeSet::new();
     if data.is_dir() {
@@ -457,19 +556,24 @@ fn verify(root: &Path, manifest: &Manifest) -> Result<(), InstanceBackupError> {
     }
     if let Some(extra) = found.difference(&expected).next() {
         return Err(refused(format!(
-            "the archive holds {extra}, which its manifest does not list"
+            "the archive holds {}, which its manifest does not list",
+            extra.display()
         )));
     }
-    let dump = root.join(DUMP);
-    if !matches_entry(&dump, &manifest.database)? {
-        return Err(refused("the database dump is missing or differs from its checksum"));
-    }
-    if !starts_like_a_dump(&dump)? {
-        return Err(refused("the database dump is not a pg_dump custom format archive"));
+    let mut known = vec![DATA, MANIFEST, KEY_ENTRY];
+    if let Some(database) = &manifest.database {
+        let dump = root.join(DUMP);
+        if !matches_entry(&dump, database)? {
+            return Err(refused("the database dump is missing or differs from its checksum"));
+        }
+        if !starts_like_a_dump(&dump)? {
+            return Err(refused("the database dump is not a pg_dump custom format archive"));
+        }
+        known.push(DUMP);
     }
     for entry in std::fs::read_dir(root)? {
         let name = entry?.file_name();
-        if ![DATA, DUMP, MANIFEST, KEY_ENTRY].iter().any(|known| name == *known) {
+        if !known.iter().any(|known| name == *known) {
             return Err(refused(format!("the archive holds the unknown entry {}", name.display())));
         }
     }
@@ -521,7 +625,8 @@ pub fn unpack(archive: &Path, staging: &Path) -> Result<Unpacked, InstanceBackup
     }
     let files = staging.join(DATA);
     private_fs::create_dir_all(&files)?;
-    Ok(Unpacked { manifest: Some(manifest), files, dump: Some(staging.join(DUMP)), data_key })
+    let dump = manifest.database.is_some().then(|| staging.join(DUMP));
+    Ok(Unpacked { manifest: Some(manifest), files, dump, data_key })
 }
 
 #[cfg(test)]

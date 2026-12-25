@@ -127,6 +127,7 @@ fn backup_probes(b: &Estate) -> Vec<Probe> {
         delete(volume.clone()),
         post(format!("{volume}/run"), json!({})),
         post(format!("{volume}/restore-with-logs"), json!({})),
+        get(format!("{volume}/executions")),
         get(format!("/volume-backups?application_id={}", b.application)),
         get(format!("/volume-backups?compose_id={}", b.compose)),
     ]);
