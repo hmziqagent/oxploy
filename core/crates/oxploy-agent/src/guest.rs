@@ -111,9 +111,9 @@ fn cpu_times(text: &str) -> Option<CpuTimes> {
     Some(CpuTimes { busy: total.saturating_sub(idle), total })
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn percent(part: u64, whole: u64) -> f64 {
-    part as f64 / whole as f64 * 100.0
+    let hundredths = part.saturating_mul(10_000).checked_div(whole).unwrap_or(0);
+    f64::from(u32::try_from(hundredths).unwrap_or(u32::MAX)) / 100.0
 }
 
 #[cfg(test)]

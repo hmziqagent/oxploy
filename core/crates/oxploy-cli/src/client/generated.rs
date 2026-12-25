@@ -4043,6 +4043,7 @@ pub mod schemas {
         pub name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tool_allowlist: Option<Vec<String>>,
+        #[doc = "The application (application_id), the model (model), and for a workflow started by errors whether it may open pull requests without anyone asking (open_pr_on_error, off unless true)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub trigger_config_json: Option<serde_json::Value>,
         pub trigger_kind: String,
@@ -47277,7 +47278,7 @@ pub mod operations {
         pub id: String,
     }
 
-    #[doc = "`POST /projects/{id}/observability/status-pages` `POST /projects/{id}/observability/status-pages`."]
+    #[doc = "`POST /projects/{id}/observability/status-pages` `POST /projects/{id}/observability/status-pages`. Create a public status page."]
     #[derive(Debug, Clone, Copy)]
     pub struct PostProjectsByIdObservabilityStatusPages;
     impl Operation for PostProjectsByIdObservabilityStatusPages {

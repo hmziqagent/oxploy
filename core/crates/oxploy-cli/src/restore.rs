@@ -1,5 +1,3 @@
-#![allow(clippy::print_stdout)]
-
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;

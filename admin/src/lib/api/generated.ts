@@ -2508,6 +2508,7 @@ export interface components {
 			"budget_cents": number;
 			"name": string;
 			"tool_allowlist"?: string[] | null;
+			/** The application (application_id), the model (model), and for a workflow started by errors whether it may open pull requests without anyone asking (open_pr_on_error, off unless true). */
 			"trigger_config_json"?: unknown;
 			"trigger_kind": string;
 		};
