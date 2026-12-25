@@ -607,16 +607,20 @@ async fn a_database_extra_variable_sent_as_the_mask_keeps_the_stored_one() {
     }
     let t = tenants().await;
     let uri = format!("/postgres/{}/save-environment", t.a.postgres);
-    for env in ["EXTRA=hunter2", "EXTRA=********"] {
-        let body = json!({ "env": env }).to_string();
-        expect(&t.state, "POST", &uri, &t.a.token, Some(&body), StatusCode::OK).await;
-    }
-    let row = oxploy_infra::db::services::infra::find_postgres_by_id(&t.state.db, &t.a.postgres)
-        .await
-        .unwrap()
-        .unwrap();
-    let stored = row.env.unwrap_or_default();
-    assert!(!stored.contains("********"), "{stored}");
+    let save = |env: &'static str| {
+        let (t, uri) = (&t, &uri);
+        async move {
+            let body = json!({ "env": env }).to_string();
+            expect(&t.state, "POST", uri, &t.a.token, Some(&body), StatusCode::OK).await;
+            oxploy_infra::db::services::infra::find_postgres_by_id(&t.state.db, &t.a.postgres)
+                .await
+                .unwrap()
+                .unwrap()
+                .env
+        }
+    };
+    let stored = save("EXTRA=hunter2").await;
+    assert_eq!(save("EXTRA=********").await, stored);
 }
 
 #[tokio::test]
