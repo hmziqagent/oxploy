@@ -185,6 +185,16 @@ enum Commands {
         )]
         database_url: String,
     },
+    /// Stop enforcing SSO sign-in, for an operator it has locked out.
+    DisableEnforcedSso {
+        /// Database URL.
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
+        database_url: String,
+    },
     /// Wait for the database to become reachable (useful in Docker Compose startup).
     WaitForDb {
         /// Database URL.
@@ -350,6 +360,9 @@ async fn run() -> anyhow::Result<()> {
         Commands::ClearApiIpAllowlist { database_url } => {
             cmd_clear_api_ip_allowlist(&database_url).await
         }
+        Commands::DisableEnforcedSso { database_url } => {
+            cmd_disable_enforced_sso(&database_url).await
+        }
         Commands::MigrateSecret { old, new, database_url } => {
             migrate_secret::run(old.as_deref(), new.as_deref(), &database_url).await
         }
@@ -458,6 +471,44 @@ async fn find_instance_owner(
         .one(db)
         .await
         .map_err(|e| anyhow::anyhow!("failed to look up instance owner: {e}"))
+}
+
+async fn cmd_disable_enforced_sso(database_url: &str) -> anyhow::Result<()> {
+    use oxploy_infra::db::entities::{audit_log, web_server_settings};
+    use sea_orm::{ActiveModelTrait, Database, EntityTrait, Set};
+
+    let db = Database::connect(database_url).await?;
+    let enforced = web_server_settings::Entity::find_by_id("default".to_owned())
+        .one(&db)
+        .await?
+        .filter(|settings| settings.enforce_sso);
+    let Some(settings) = enforced else {
+        println!("SSO sign-in is not enforced.");
+        return Ok(());
+    };
+    let mut active: web_server_settings::ActiveModel = settings.into();
+    active.enforce_sso = Set(false);
+    active.update(&db).await?;
+    println!("SSO sign-in is no longer enforced; password sign-in works again.");
+
+    let entry = audit_log::ActiveModel {
+        id: Set(ulid::Ulid::new().to_string()),
+        organization_id: Set(None),
+        user_id: Set(None),
+        user_email: Set("cli".to_owned()),
+        user_role: Set("system".to_owned()),
+        action: Set("cli.disable_enforced_sso".to_owned()),
+        resource_type: Set("settings".to_owned()),
+        resource_id: Set(Some("default".to_owned())),
+        resource_name: Set(None),
+        metadata: Set(None),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+    };
+    if let Err(e) = entry.insert(&db).await {
+        tracing::warn!(error = %e, "could not record audit entry for disable-enforced-sso");
+    }
+
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -981,6 +1032,21 @@ mod tests {
     use oxploy_test_support::skip_without_database;
 
     // ---- CLI argument parsing: valid inputs --------------------------------
+
+    #[test]
+    fn parses_disable_enforced_sso() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "disable-enforced-sso",
+            "--database-url",
+            "postgres://u@h/db",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::DisableEnforcedSso { database_url } if database_url == "postgres://u@h/db"
+        ));
+    }
 
     #[test]
     fn parse_serve_with_defaults() {

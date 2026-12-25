@@ -163,7 +163,7 @@ export const authApi = {
 	// routers/auth.rs challenge_2fa) that accepts EITHER a TOTP code or a
 	// recovery/backup code in `code`. There is no /auth/2fa/challenge/backup
 	// route — recovery codes must go through this same endpoint.
-	challenge2FA: (body: Challenge2FARequest & { email: string }) =>
+	challenge2FA: (body: Challenge2FARequest) =>
 		apiFetch<void>("/auth/2fa/challenge", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -584,6 +584,23 @@ export const adminUsersApi = {
 		apiFetch<{ ok: boolean }>(`/admin/users/${id}/force-password-reset`, { method: "POST" }),
 	impersonate: (id: string) => apiFetch<{ ok: boolean }>(`/admin/users/${id}/impersonate`, { method: "POST" }),
 	stopImpersonation: () => apiFetch<{ ok: boolean }>("/admin/impersonation/stop", { method: "POST" }),
+	signOut: (id: string) => apiFetch<{ ok: boolean }>(`/admin/users/${id}/sign-out`, { method: "POST" }),
+	ssoIdentities: (id: string) => apiFetch<SsoIdentity[]>(`/admin/users/${id}/sso-identities`),
+	unlinkSsoIdentity: (id: string, identityId: string) =>
+		apiFetch<{ ok: boolean }>(`/admin/users/${id}/sso-identities/${identityId}`, { method: "DELETE" }),
+};
+
+export type MfaRequirement = "off" | "admins" | "everyone";
+
+export type SsoIdentity = Schema<"SsoIdentityResponse">;
+
+export const mfaApi = {
+	settings: () => apiFetch<{ requirement: MfaRequirement }>("/settings/mfa"),
+	setRequirement: (requirement: MfaRequirement) =>
+		apiFetch<{ requirement: MfaRequirement }>("/settings/mfa", {
+			method: "PUT",
+			body: JSON.stringify({ requirement }),
+		}),
 };
 
 /** Self-service account deletion (IAM-022): the check, the emailed code, and the deletion itself. */

@@ -59,7 +59,10 @@ pub use session::{
     validate_session, verify_session_token,
 };
 pub use signing::{SigningKey, verify_signature};
-pub use sso_state::{SsoStatePayload, sign_state, verify_state};
+pub use sso_state::{
+    PENDING_SIGN_IN_SECS, PendingSignIn, SsoStatePayload, sign_pending, sign_state, verify_pending,
+    verify_state,
+};
 pub use totp::{
     generate_otpauth_url, generate_qr_code, generate_secret, verify_totp, verify_totp_at,
 };

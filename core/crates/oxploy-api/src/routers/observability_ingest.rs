@@ -40,10 +40,9 @@ use time::OffsetDateTime;
 use tracing::{instrument, warn};
 use ulid::Ulid;
 
-use super::observability::{
-    attrs_value, authenticate_ingest, charge_budget, client_ip, public_status_value,
-};
+use super::observability::{attrs_value, authenticate_ingest, charge_budget, public_status_value};
 use crate::error::ApiError;
+use crate::extractors::ClientIp;
 use crate::state::AppState;
 
 fn new_id() -> String {
@@ -638,6 +637,7 @@ fn page_path_of(body: &Value) -> Option<String> {
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/ingest/{sid}/analytics/collect", operation_id = "observability_analytics_collect", tag = "observability", params(("sid" = String, Path)), request_body = Object, responses((status = 200, body = Object)))]
 pub async fn analytics_collect(
+    ClientIp(client): ClientIp,
     State(state): State<AppState>,
     Path(sid): Path<String>,
     Query(query): Query<IngestQuery>,
@@ -668,7 +668,7 @@ pub async fn analytics_collect(
         _ => "custom".to_owned(),
     };
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
-    let ip = client_ip(&headers);
+    let ip = client.map_or_else(|| "unknown".to_owned(), |ip| ip.to_string());
     let day = now()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default()

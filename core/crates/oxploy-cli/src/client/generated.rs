@@ -1117,7 +1117,11 @@ pub mod schemas {
     #[doc = "Generate backup codes for 2FA."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct BackupCodesRequest {
-        pub password: String,
+        #[doc = "Current TOTP code, for an account without a password."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub password: Option<String>,
     }
 
     #[doc = "One run of a backup, as `backup_execution` keeps it (P08.S01)."]
@@ -1860,8 +1864,9 @@ pub mod schemas {
     pub struct Challenge2faRequest {
         #[doc = "TOTP code or recovery code."]
         pub code: String,
-        #[doc = "User email (identifies which user to verify)."]
-        pub email: String,
+        #[doc = "User email. The sign-in the code completes is named by the cookie the first factor set; when given, the email has to be that user's."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub email: Option<String>,
     }
 
     #[doc = "A provider and what changing or removing it did to the collectors that sent to it."]
@@ -4644,8 +4649,12 @@ pub mod schemas {
     #[doc = "Disable 2FA request."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct Disable2faRequest {
-        #[doc = "User password for verification."]
-        pub password: String,
+        #[doc = "Current TOTP code, for an account without a password."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub code: Option<String>,
+        #[doc = "User password for verification; an account without one leaves it out."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub password: Option<String>,
     }
 
     #[doc = "Request body of POST /mesh/disable."]
@@ -5258,8 +5267,12 @@ pub mod schemas {
     #[doc = "2FA enrollment request."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct Enroll2faRequest {
-        #[doc = "User password for verification."]
-        pub password: String,
+        #[doc = "Current TOTP code, for an account without a password that already has a second factor."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub code: Option<String>,
+        #[doc = "User password for verification; an account without one leaves it out."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub password: Option<String>,
     }
 
     #[doc = "2FA enrollment response."]
@@ -6936,6 +6949,9 @@ pub mod schemas {
         #[doc = "Whether the user must change their password before accessing other endpoints (IAM-027)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub force_password_reset: Option<bool>,
+        #[doc = "Whether a second factor has to be enrolled before anything else."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub mfa_enrollment_required: Option<bool>,
         #[doc = "Whether 2FA is required."]
         pub mfa_required: bool,
     }
@@ -7225,6 +7241,31 @@ pub mod schemas {
         pub id: String,
         #[doc = "Associated user ID."]
         pub user_id: String,
+    }
+
+    #[doc = "Who the instance requires to hold a second factor."]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    pub enum MfaRequirement {
+        #[serde(rename = "off")]
+        Off,
+        #[serde(rename = "admins")]
+        Admins,
+        #[serde(rename = "everyone")]
+        Everyone,
+    }
+
+    #[doc = "The second-factor rule of the instance."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct MfaSettingsRequest {
+        #[doc = "Who has to hold a second factor. Who has to use a second factor."]
+        pub requirement: MfaRequirement,
+    }
+
+    #[doc = "The second-factor rule of the instance."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct MfaSettingsResponse {
+        #[doc = "Who has to use a second factor."]
+        pub requirement: MfaRequirement,
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -11547,6 +11588,16 @@ pub mod schemas {
         pub permit_root_login: PermitRootLogin,
     }
 
+    #[doc = "A sign-in method of another service that is linked to a user."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SsoIdentityResponse {
+        pub created_at: String,
+        #[doc = "Id of the link, to unlink it with."]
+        pub id: String,
+        #[doc = "Which provider, as `oidc:<slug>`, `saml:<slug>` or a social provider."]
+        pub provider: String,
+    }
+
     #[doc = "OIDC provider configuration, persisted as JSON on `sso_provider.oidc_config`."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct SsoOidcConfig {
@@ -14467,6 +14518,9 @@ pub mod schemas {
         pub is_impersonated: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub last_name: Option<String>,
+        #[doc = "True only on the `/users/me` payload of a user who has to enrol a second factor before anything else."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub mfa_enrollment_required: Option<bool>,
         pub two_factor_enabled: bool,
     }
 
@@ -15202,6 +15256,82 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/admin/users/{id}/impersonate";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostAdminUsersByIdSignOut`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAdminUsersByIdSignOutParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /admin/users/{id}/sign-out` Sign a user out everywhere: every session, the impersonations they started and their step-up grants end."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAdminUsersByIdSignOut;
+    impl Operation for PostAdminUsersByIdSignOut {
+        type Params = PostAdminUsersByIdSignOutParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/admin/users/{id}/sign-out";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetAdminUsersByIdSsoIdentities`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAdminUsersByIdSsoIdentitiesParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /admin/users/{id}/sso-identities` List the SSO and social identities linked to a user."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAdminUsersByIdSsoIdentities;
+    impl Operation for GetAdminUsersByIdSsoIdentities {
+        type Params = GetAdminUsersByIdSsoIdentitiesParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SsoIdentityResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/admin/users/{id}/sso-identities";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteAdminUsersByIdSsoIdentitiesByIdentityId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteAdminUsersByIdSsoIdentitiesByIdentityIdParams {
+        pub id: String,
+        pub identity_id: String,
+    }
+
+    #[doc = "`DELETE /admin/users/{id}/sso-identities/{identity_id}` Unlink one SSO or social identity of a user and end their sessions."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteAdminUsersByIdSsoIdentitiesByIdentityId;
+    impl Operation for DeleteAdminUsersByIdSsoIdentitiesByIdentityId {
+        type Params = DeleteAdminUsersByIdSsoIdentitiesByIdentityIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/admin/users/{id}/sso-identities/{identity_id}";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -54763,6 +54893,40 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /settings/mfa` Who has to hold a second factor."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSettingsMfa;
+    impl Operation for GetSettingsMfa {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::MfaSettingsResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/settings/mfa";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`PUT /settings/mfa` Set who has to hold a second factor (instance administrator only)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutSettingsMfa;
+    impl Operation for PutSettingsMfa {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::MfaSettingsRequest;
+        type Ok = schemas::MfaSettingsResponse;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/settings/mfa";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }

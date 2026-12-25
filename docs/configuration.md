@@ -88,6 +88,8 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | reset2-fa | --help | - | - | - | Print help |
 | clear-api-ip-allowlist | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | clear-api-ip-allowlist | --help | - | - | - | Print help |
+| disable-enforced-sso | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
+| disable-enforced-sso | --help | - | - | - | Print help |
 | wait-for-db | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | wait-for-db | --timeout-secs | - | 60 | - | Timeout in seconds |
 | wait-for-db | --interval-secs | - | 2 | - | Poll interval in seconds |

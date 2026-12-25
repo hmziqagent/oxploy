@@ -1232,6 +1232,11 @@ use crate::state::AppState;
         crate::routers::admin::force_password_reset,
         crate::routers::admin::impersonate_user,
         crate::routers::admin::stop_impersonation,
+        crate::routers::admin::sign_out_user,
+        crate::routers::admin::list_sso_identities,
+        crate::routers::admin::unlink_sso_identity,
+        crate::routers::second_factor::get_mfa_settings,
+        crate::routers::second_factor::set_mfa_settings,
 
         crate::routers::ai::list_ai,
         crate::routers::ai::create_ai,
