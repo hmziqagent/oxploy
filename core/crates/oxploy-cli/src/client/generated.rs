@@ -1125,38 +1125,6 @@ pub mod schemas {
         pub updated_at: String,
     }
 
-    #[doc = "A branch of a repository."]
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct AzureBranchItem {
-        #[doc = "Tip commit id."]
-        pub commit_sha: String,
-        #[doc = "Branch name."]
-        pub name: String,
-    }
-
-    #[doc = "A project of the connected organization."]
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct AzureProjectItem {
-        #[doc = "Project id."]
-        pub id: String,
-        #[doc = "Project name."]
-        pub name: String,
-    }
-
-    #[doc = "A repository of the connected organization."]
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct AzureRepositoryItem {
-        #[doc = "Default branch."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub default_branch: Option<String>,
-        #[doc = "`project/name`."]
-        pub full_name: String,
-        #[doc = "Repository name."]
-        pub name: String,
-        #[doc = "The project it is in."]
-        pub project: String,
-    }
-
     #[doc = "Generate backup codes for 2FA."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct BackupCodesRequest {
@@ -2890,9 +2858,6 @@ pub mod schemas {
         pub destination_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub endpoint: Option<String>,
-        #[doc = "For a web-server backup: put the data key into the archive too."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub include_encryption_key: Option<bool>,
         #[doc = "Opaque driver metadata persisted on the backup row (task 11: compose-DB dump credentials travel here, encrypted client-side)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub metadata: Option<serde_json::Value>,
@@ -3236,9 +3201,7 @@ pub mod schemas {
         pub name: String,
         pub organization_id: String,
         pub provider_type: String,
-        #[doc = "Ignored: the provider belongs to the member who asks for it."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub user_id: Option<String>,
+        pub user_id: String,
     }
 
     #[doc = "Request body of POST /federation/grants."]
@@ -3313,9 +3276,6 @@ pub mod schemas {
         #[doc = "Status that counts as up; `0` means any below 400."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub expected_status: Option<i64>,
-        #[doc = "Failed checks in a row that open an outage, 1 to 10."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub failure_threshold: Option<i64>,
         #[doc = "Seconds between checks (minimum 10)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub interval_secs: Option<i64>,
@@ -3855,6 +3815,7 @@ pub mod schemas {
         pub toml_text: Option<String>,
     }
 
+    #[doc = "Request body for creating a tag."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CreateTagRequest {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -4209,9 +4170,6 @@ pub mod schemas {
         #[doc = "The init scripts the image runs on the first start, where it runs any."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub init_scripts: Option<Vec<InitScript>>,
-        #[doc = "The deployment that holds the log of the newest deploy, where one was queued."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub last_deployment_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub memory_limit: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -7371,8 +7329,6 @@ pub mod schemas {
         pub enabled: bool,
         #[doc = "Status that counts as up; `0` means any below 400."]
         pub expected_status: i64,
-        #[doc = "Failed checks in a row that open an outage."]
-        pub failure_threshold: i64,
         #[doc = "The monitor row."]
         pub id: String,
         #[doc = "Seconds between checks."]
@@ -8763,21 +8719,6 @@ pub mod schemas {
 
     #[doc = "Wrapper for paginated responses."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct PaginatedResponse_VolumeBackupExecutionResponse {
-        #[doc = "The items on this page."]
-        pub data: Vec<serde_json::Value>,
-        #[doc = "Current page number."]
-        pub page: i64,
-        #[doc = "Items per page."]
-        pub per_page: i64,
-        #[doc = "Total item count."]
-        pub total: i64,
-        #[doc = "Total number of pages."]
-        pub total_pages: i64,
-    }
-
-    #[doc = "Wrapper for paginated responses."]
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PaginatedResponse_VolumeBackupResponse {
         #[doc = "The items on this page."]
         pub data: Vec<serde_json::Value>,
@@ -9396,8 +9337,6 @@ pub mod schemas {
     pub struct PromoteBundleRequest {
         #[doc = "Has to be true: the bundle is a signed export of this server."]
         pub confirm: bool,
-        #[doc = "Encrypts the bundle, which holds the variables of the server's services. At least 12 characters; the importing panel asks for it."]
-        pub password: String,
     }
 
     #[doc = "Request body of POST /federation/promote/import."]
@@ -9405,9 +9344,6 @@ pub mod schemas {
     pub struct PromoteImportRequest {
         #[doc = "The signed bundle from the exporting panel."]
         pub bundle: serde_json::Value,
-        #[doc = "The password the bundle was exported with."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub password: Option<String>,
     }
 
     #[doc = "A domain on a server with forward auth enabled."]
@@ -10504,6 +10440,8 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub event: Option<serde_json::Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        pub fake_git_url: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         pub requested_tool: Option<String>,
     }
 
@@ -10613,35 +10551,6 @@ pub mod schemas {
     pub struct SaveAiCustomProvidersRequest {
         pub organization_id: String,
         pub providers: Vec<AiCustomProviderInput>,
-    }
-
-    #[doc = "Request body for saving an Azure DevOps source."]
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct SaveAzureProviderRequest {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub azure_branch: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub azure_build_path: Option<String>,
-        #[doc = "The Azure DevOps account, as `GET /azure/{id}/account` names it."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub azure_devops_id: Option<String>,
-        #[doc = "The project."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub azure_project: Option<String>,
-        #[doc = "The repository of the project."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub azure_repository: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub enable_submodules: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub git_commit_sha: Option<String>,
-        #[doc = "Git clone options. An empty `git_commit_sha` clears the pin."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub git_lfs_enabled: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub git_shallow_clone_enabled: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub watch_paths: Option<serde_json::Value>,
     }
 
     #[doc = "Request body for saving Bitbucket provider configuration."]
@@ -13282,9 +13191,6 @@ pub mod schemas {
         pub destination_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub enabled: Option<bool>,
-        #[doc = "For a web-server backup: put the data key into the archive too."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub include_encryption_key: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub keep_latest_count: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -13390,15 +13296,6 @@ pub mod schemas {
     pub struct UpdateComposeRequest {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub auto_deploy: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub azure_branch: Option<String>,
-        #[doc = "The Azure DevOps account an `azure` compose clones with (GIT-077)."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub azure_devops_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub azure_project: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub azure_repository: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub branch: Option<String>,
         #[doc = "Compose command that builds the images before the stack starts (CMP-012). Sanitized like the start command, here at save time."]
@@ -13733,9 +13630,6 @@ pub mod schemas {
         #[doc = "Whether checks run."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub enabled: Option<bool>,
-        #[doc = "Failed checks in a row that open an outage, 1 to 10."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub failure_threshold: Option<i64>,
         #[doc = "Seconds between checks."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub interval_secs: Option<i64>,
@@ -14790,35 +14684,6 @@ pub mod schemas {
         UpToDate,
         #[serde(rename = "newer")]
         Newer,
-    }
-
-    #[doc = "One run of a volume backup."]
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct VolumeBackupExecutionResponse {
-        pub created_at: String,
-        #[doc = "The deployment whose log the run wrote."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub deployment_id: Option<String>,
-        #[doc = "How long workers ran the job in total."]
-        pub duration_ms: i64,
-        #[doc = "Why the run failed, or why it was cancelled."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub error: Option<String>,
-        #[doc = "The key of the file the run uploaded."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub file_key: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub finished_at: Option<String>,
-        #[doc = "The job that ran the backup."]
-        pub job_id: String,
-        #[doc = "How many bytes the run uploaded, once its upload ended."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub size_bytes: Option<i64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub started_at: Option<String>,
-        #[doc = "The state of the job."]
-        pub status: String,
-        pub volume_backup_id: String,
     }
 
     #[doc = "Response for volume backup resources."]
@@ -18201,29 +18066,6 @@ pub mod operations {
         }
     }
 
-    /// The path parameters of `PostApplicationsByIdSaveAzureProvider`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostApplicationsByIdSaveAzureProviderParams {
-        pub id: String,
-    }
-
-    #[doc = "`POST /applications/{id}/save-azure-provider` Save an Azure DevOps source for an application."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct PostApplicationsByIdSaveAzureProvider;
-    impl Operation for PostApplicationsByIdSaveAzureProvider {
-        type Params = PostApplicationsByIdSaveAzureProviderParams;
-        type Query = ();
-        type Body = schemas::SaveAzureProviderRequest;
-        type Ok = schemas::ApplicationResponse;
-
-        const METHOD: Method = Method::Post;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/applications/{id}/save-azure-provider";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            serde_json::from_slice(body)
-        }
-    }
-
     /// The path parameters of `PostApplicationsByIdSaveBitbucketProvider`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostApplicationsByIdSaveBitbucketProviderParams {
@@ -20470,250 +20312,6 @@ pub mod operations {
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             let _ = body;
             Ok(())
-        }
-    }
-
-    #[doc = "`POST /azure/webhook` Handle an Azure DevOps `git.push` service hook."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct PostAzureWebhook;
-    impl Operation for PostAzureWebhook {
-        type Params = ();
-        type Query = ();
-        type Body = ();
-        type Ok = serde_json::Value;
-
-        const METHOD: Method = Method::Post;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/azure/webhook";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            if body.is_empty() {
-                return Ok(serde_json::Value::Null);
-            }
-            serde_json::from_slice(body)
-        }
-    }
-
-    /// The path parameters of `GetAzureByIdAccount`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAzureByIdAccountParams {
-        pub id: String,
-    }
-
-    #[doc = "`GET /azure/{id}/account` The account of a git provider, with its secrets masked (GIT-022)."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct GetAzureByIdAccount;
-    impl Operation for GetAzureByIdAccount {
-        type Params = GetAzureByIdAccountParams;
-        type Query = ();
-        type Body = ();
-        type Ok = serde_json::Value;
-
-        const METHOD: Method = Method::Get;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/azure/{id}/account";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            if body.is_empty() {
-                return Ok(serde_json::Value::Null);
-            }
-            serde_json::from_slice(body)
-        }
-    }
-
-    /// The path parameters of `PostAzureByIdAccount`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PostAzureByIdAccountParams {
-        pub id: String,
-    }
-
-    #[doc = "`POST /azure/{id}/account` Make the account of a git provider (GIT-022)."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct PostAzureByIdAccount;
-    impl Operation for PostAzureByIdAccount {
-        type Params = PostAzureByIdAccountParams;
-        type Query = ();
-        type Body = serde_json::Value;
-        type Ok = serde_json::Value;
-
-        const METHOD: Method = Method::Post;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/azure/{id}/account";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            if body.is_empty() {
-                return Ok(serde_json::Value::Null);
-            }
-            serde_json::from_slice(body)
-        }
-    }
-
-    /// The path parameters of `PatchAzureByIdAccount`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct PatchAzureByIdAccountParams {
-        pub id: String,
-    }
-
-    #[doc = "`PATCH /azure/{id}/account` Change the account of a git provider (GIT-022)."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct PatchAzureByIdAccount;
-    impl Operation for PatchAzureByIdAccount {
-        type Params = PatchAzureByIdAccountParams;
-        type Query = ();
-        type Body = serde_json::Value;
-        type Ok = serde_json::Value;
-
-        const METHOD: Method = Method::Patch;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/azure/{id}/account";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            if body.is_empty() {
-                return Ok(serde_json::Value::Null);
-            }
-            serde_json::from_slice(body)
-        }
-    }
-
-    /// The path parameters of `DeleteAzureByIdAccount`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct DeleteAzureByIdAccountParams {
-        pub id: String,
-    }
-
-    /// The query of `DeleteAzureByIdAccount`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct DeleteAzureByIdAccountQuery {
-        #[doc = "That the account is to go, credentials and all. The applications and composes that name it clone without its credentials from then on."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub confirm: Option<bool>,
-    }
-
-    #[doc = "`DELETE /azure/{id}/account` Take the account of a git provider away (GIT-022)."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct DeleteAzureByIdAccount;
-    impl Operation for DeleteAzureByIdAccount {
-        type Params = DeleteAzureByIdAccountParams;
-        type Query = DeleteAzureByIdAccountQuery;
-        type Body = ();
-        type Ok = serde_json::Value;
-
-        const METHOD: Method = Method::Delete;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/azure/{id}/account";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            if body.is_empty() {
-                return Ok(serde_json::Value::Null);
-            }
-            serde_json::from_slice(body)
-        }
-    }
-
-    /// The path parameters of `GetAzureByIdBranches`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAzureByIdBranchesParams {
-        pub id: String,
-        #[doc = "The repository, as `project/repository`."]
-        pub repo: String,
-    }
-
-    #[doc = "`GET /azure/{id}/branches` The branches of a repository."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct GetAzureByIdBranches;
-    impl Operation for GetAzureByIdBranches {
-        type Params = GetAzureByIdBranchesParams;
-        type Query = ();
-        type Body = ();
-        type Ok = Vec<schemas::AzureBranchItem>;
-
-        const METHOD: Method = Method::Get;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/azure/{id}/branches";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            serde_json::from_slice(body)
-        }
-    }
-
-    /// The path parameters of `GetAzureByIdFile`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAzureByIdFileParams {
-        pub id: String,
-    }
-
-    /// The query of `GetAzureByIdFile`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAzureByIdFileQuery {
-        #[doc = "The repository: `owner/repo` for GitHub, Gitea and Bitbucket, and the path with its namespace for GitLab, as `group/project`."]
-        pub repo: String,
-        #[doc = "The path of the file in the repository."]
-        pub path: String,
-        #[doc = "The branch to read the file at. With none, the default branch of the repository is read."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub branch: Option<String>,
-    }
-
-    #[doc = "`GET /azure/{id}/file` Read a file of a repository."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct GetAzureByIdFile;
-    impl Operation for GetAzureByIdFile {
-        type Params = GetAzureByIdFileParams;
-        type Query = GetAzureByIdFileQuery;
-        type Body = ();
-        type Ok = serde_json::Value;
-
-        const METHOD: Method = Method::Get;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/azure/{id}/file";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            if body.is_empty() {
-                return Ok(serde_json::Value::Null);
-            }
-            serde_json::from_slice(body)
-        }
-    }
-
-    /// The path parameters of `GetAzureByIdProjects`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAzureByIdProjectsParams {
-        pub id: String,
-    }
-
-    #[doc = "`GET /azure/{id}/projects` The projects of the organization of a provider."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct GetAzureByIdProjects;
-    impl Operation for GetAzureByIdProjects {
-        type Params = GetAzureByIdProjectsParams;
-        type Query = ();
-        type Body = ();
-        type Ok = Vec<schemas::AzureProjectItem>;
-
-        const METHOD: Method = Method::Get;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/azure/{id}/projects";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            serde_json::from_slice(body)
-        }
-    }
-
-    /// The path parameters of `GetAzureByIdRepositories`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetAzureByIdRepositoriesParams {
-        pub id: String,
-        #[doc = "Keep to one project."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub project: Option<String>,
-    }
-
-    #[doc = "`GET /azure/{id}/repositories` The repositories the account of a provider can read."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct GetAzureByIdRepositories;
-    impl Operation for GetAzureByIdRepositories {
-        type Params = GetAzureByIdRepositoriesParams;
-        type Query = ();
-        type Body = ();
-        type Ok = Vec<schemas::AzureRepositoryItem>;
-
-        const METHOD: Method = Method::Get;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/azure/{id}/repositories";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            serde_json::from_slice(body)
         }
     }
 
@@ -37396,7 +36994,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /mounts` "]
+    #[doc = "`GET /mounts` List mounts, optionally scoped by application, compose, or service type + ID."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetMounts;
     impl Operation for GetMounts {
@@ -42320,7 +41918,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /ports` "]
+    #[doc = "`GET /ports` List ports, optionally scoped by application."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetPorts;
     impl Operation for GetPorts {
@@ -47974,7 +47572,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /redirects` "]
+    #[doc = "`GET /redirects` List all redirects."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetRedirects;
     impl Operation for GetRedirects {
@@ -50899,7 +50497,7 @@ pub mod operations {
         }
     }
 
-    #[doc = "`POST /schedules` "]
+    #[doc = "`POST /schedules` Create a new schedule."]
     #[derive(Debug, Clone, Copy)]
     pub struct PostSchedules;
     impl Operation for PostSchedules {
@@ -51392,7 +50990,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /security` "]
+    #[doc = "`GET /security` List security entries, optionally scoped by application."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetSecurity;
     impl Operation for GetSecurity {
@@ -61226,7 +60824,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /users` List the users the caller may see: everyone for an instance administrator, else the members of the caller's organization."]
+    #[doc = "`GET /users` List all users."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetUsers;
     impl Operation for GetUsers {
@@ -63027,7 +62625,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /volume-backups` "]
+    #[doc = "`GET /volume-backups` List volume backups, optionally scoped by application/compose."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetVolumeBackups;
     impl Operation for GetVolumeBackups {
@@ -63129,40 +62727,6 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
-            serde_json::from_slice(body)
-        }
-    }
-
-    /// The path parameters of `GetVolumeBackupsByIdExecutions`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetVolumeBackupsByIdExecutionsParams {
-        pub id: String,
-    }
-
-    /// The query of `GetVolumeBackupsByIdExecutions`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetVolumeBackupsByIdExecutionsQuery {
-        #[doc = "Page number (1-based)."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub page: Option<i64>,
-        #[doc = "Items per page."]
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub per_page: Option<i64>,
-    }
-
-    #[doc = "`GET /volume-backups/{id}/executions` The runs of one volume backup, newest first."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct GetVolumeBackupsByIdExecutions;
-    impl Operation for GetVolumeBackupsByIdExecutions {
-        type Params = GetVolumeBackupsByIdExecutionsParams;
-        type Query = GetVolumeBackupsByIdExecutionsQuery;
-        type Body = ();
-        type Ok = schemas::PaginatedResponse_VolumeBackupExecutionResponse;
-
-        const METHOD: Method = Method::Get;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/volume-backups/{id}/executions";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
