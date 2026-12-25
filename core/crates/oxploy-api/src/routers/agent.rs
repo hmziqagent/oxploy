@@ -743,13 +743,14 @@ pub async fn ingest(
         tokio::spawn(async move {
             let key = oxploy_notifications::AlertKey::server(
                 oxploy_notifications::NotificationEvent::VersionMismatch,
-                server_id,
+                server_id.clone(),
             );
             let message = oxploy_notifications::version_mismatch_message(
                 &server_name,
                 panel_version,
                 &actual,
-            );
+            )
+            .server(server_id);
             oxploy_notifications::notify_firing(
                 &notify_db,
                 &key,
@@ -767,9 +768,10 @@ pub async fn ingest(
         tokio::spawn(async move {
             let key = oxploy_notifications::AlertKey::server(
                 oxploy_notifications::NotificationEvent::VersionMismatch,
-                server_id,
+                server_id.clone(),
             );
-            let message = oxploy_notifications::version_matched_message(&server_name, &matched);
+            let message = oxploy_notifications::version_matched_message(&server_name, &matched)
+                .server(server_id);
             oxploy_notifications::notify_recovery(&notify_db, &key, message).await;
         });
     }
