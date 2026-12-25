@@ -40,6 +40,12 @@ pub struct PaginatedResult<T> {
     pub total: u64,
 }
 
+/// The rows before a 1-based page, held within what the database accepts as an offset.
+#[must_use]
+pub fn page_offset(page: u64, per_page: u64) -> u64 {
+    page.saturating_sub(1).saturating_mul(per_page).min(i64::MAX.unsigned_abs())
+}
+
 /// Apply pagination to a SeaORM query. Returns page items + total count.
 #[instrument(skip_all)]
 pub async fn paginate<E: EntityTrait>(
@@ -52,7 +58,7 @@ pub async fn paginate<E: EntityTrait>(
         .count(db)
         .await
         .map_err(|e| DbErr::Custom(format!("count failed: {e}")))?;
-    let data = E::find().offset(page.saturating_sub(1) * per_page).limit(per_page).all(db).await?;
+    let data = E::find().offset(page_offset(page, per_page)).limit(per_page).all(db).await?;
     Ok(PaginatedResult { data, total })
 }
 
@@ -2397,7 +2403,7 @@ pub async fn page_engine_databases(
     let total = query().count(db).await?;
     let data = query()
         .order_by_asc(engine_database::Column::CreatedAt)
-        .offset(page.saturating_sub(1) * per_page)
+        .offset(page_offset(page, per_page))
         .limit(per_page)
         .all(db)
         .await?;

@@ -124,6 +124,18 @@ pub struct ContainerRunConfig<'a> {
     pub health_check: Option<bollard::models::HealthConfig>,
 }
 
+/// The limits on what a container's processes may do, on top of Docker's defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerHardening {
+    /// Whether no process may gain privileges it did not start with.
+    pub no_new_privileges: bool,
+    /// The most processes and threads the container may hold.
+    pub pids_limit: Option<i64>,
+    /// The capabilities the container keeps; all others are dropped. `None`
+    /// keeps Docker's default set.
+    pub only_capabilities: Option<Vec<String>>,
+}
+
 /// Releases a local SSH tunnel listener and signals active forwarding tasks
 /// to stop when the last clone of its [`DockerClient`] is dropped.
 struct TunnelGuard {
@@ -715,6 +727,21 @@ impl DockerClient {
         &self,
         cfg: ContainerRunConfig<'_>,
     ) -> Result<String, InfraError> {
+        self.create_and_start_hardened(cfg, ContainerHardening::default()).await
+    }
+
+    /// [`create_and_start_configured`](Self::create_and_start_configured), with
+    /// the container's processes limited by `hardening`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InfraError::Docker`] when the daemon refuses the container.
+    #[instrument(skip(self, cfg, hardening))]
+    pub async fn create_and_start_hardened(
+        &self,
+        cfg: ContainerRunConfig<'_>,
+        hardening: ContainerHardening,
+    ) -> Result<String, InfraError> {
         let env_vec: Vec<String> = cfg.env.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
 
         let port_bindings_map = if cfg.port_bindings.is_empty() {
@@ -763,6 +790,12 @@ impl DockerClient {
             nano_cpus: cfg.resources.nano_cpus,
             memory: cfg.resources.memory_bytes,
             memory_reservation: cfg.resources.memory_reservation_bytes,
+            security_opt: hardening
+                .no_new_privileges
+                .then(|| vec!["no-new-privileges:true".to_owned()]),
+            pids_limit: hardening.pids_limit,
+            cap_drop: hardening.only_capabilities.as_ref().map(|_| vec!["ALL".to_owned()]),
+            cap_add: hardening.only_capabilities,
             ..Default::default()
         };
 
@@ -2463,6 +2496,36 @@ impl DockerClient {
     #[instrument(skip(self))]
     pub async fn start_container_by_name(&self, name: &str) -> Result<(), InfraError> {
         self.docker.start_container(name, None).await.map_err(InfraError::Docker)
+    }
+
+    /// Give a container the restart policy `unless-stopped`, leaving it as it
+    /// runs. Says whether the policy had to change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InfraError::Docker`] when the daemon cannot inspect or update it.
+    #[instrument(skip(self))]
+    pub async fn restart_unless_stopped(&self, name: &str) -> Result<bool, InfraError> {
+        use bollard::models::{ContainerUpdateBody, RestartPolicy, RestartPolicyNameEnum};
+
+        let policy = self
+            .inspect_container(name)
+            .await?
+            .host_config
+            .and_then(|host| host.restart_policy)
+            .and_then(|policy| policy.name);
+        if policy == Some(RestartPolicyNameEnum::UNLESS_STOPPED) {
+            return Ok(false);
+        }
+        let update = ContainerUpdateBody {
+            restart_policy: Some(RestartPolicy {
+                name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
+                maximum_retry_count: Some(0),
+            }),
+            ..Default::default()
+        };
+        self.docker.update_container(name, update).await.map_err(InfraError::Docker)?;
+        Ok(true)
     }
 
     /// Build a Docker image from a build context directory.

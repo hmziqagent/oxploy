@@ -97,7 +97,7 @@ pub async fn list_audit_logs(
 ) -> Result<Json<PaginatedResponse<AuditLogResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::AuditLog)?;
 
-    let page = query.page.unwrap_or(1).max(1);
+    let page = query.page.unwrap_or(1).clamp(1, crate::pagination::MAX_PAGE);
     let per_page = query.per_page.unwrap_or(20).clamp(1, 200);
 
     let mut find = oxploy_infra::db::entities::audit_log::Entity::find();

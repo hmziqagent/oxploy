@@ -14,6 +14,7 @@ use axum::{
 use garde::Validate;
 use oxploy_domain::managed_dns::ManagedDns;
 use oxploy_infra::db::entities::server_traffic;
+use oxploy_infra::db::services::infra::page_offset;
 use oxploy_jobs::proxy_routes::{access_log_on as site_logs_on, proxy_type_for_server};
 use oxploy_jobs::traffic::{
     AccessLogChange, LOCAL_SERVER, access_log_on, has_access_log, reload_proxy, set_access_log,
@@ -2529,7 +2530,7 @@ pub async fn read_stats_logs(
 
     let entries = super::monitoring::access_log_entries(&state).await?;
     let total = entries.len();
-    let offset = ((page - 1) * per_page) as usize;
+    let offset = usize::try_from(page_offset(page, per_page)).unwrap_or(usize::MAX);
     let page_entries: Vec<_> = entries.into_iter().skip(offset).take(per_page as usize).collect();
 
     let logs: Vec<serde_json::Value> =
@@ -2582,7 +2583,7 @@ pub async fn read_stats(
     }
 
     let total = all_samples.len();
-    let offset = ((page - 1) * per_page) as usize;
+    let offset = usize::try_from(page_offset(page, per_page)).unwrap_or(usize::MAX);
     let page_samples: Vec<_> =
         all_samples.into_iter().skip(offset).take(per_page as usize).collect();
 

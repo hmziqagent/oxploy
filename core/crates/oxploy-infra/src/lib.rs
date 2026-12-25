@@ -21,6 +21,7 @@ pub mod gpu;
 pub mod instance_backup;
 /// Files and directories only their owner reads.
 pub mod private_fs;
+pub mod outbound;
 pub mod process;
 pub mod s3;
 pub mod server;

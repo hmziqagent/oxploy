@@ -124,6 +124,9 @@ pub struct DatabaseResponse {
     pub memory_limit: Option<String>,
     pub memory_reservation: Option<String>,
     pub created_at: String,
+    /// The deployment that holds the log of the newest deploy, where one was queued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_deployment_id: Option<String>,
 }
 
 /// `row` of `engine` as the API returns it.
@@ -151,7 +154,26 @@ fn response(engine: Engine, row: DatabaseRecord) -> DatabaseResponse {
         memory_limit: row.memory_limit,
         memory_reservation: row.memory_reservation,
         created_at: row.created_at,
+        last_deployment_id: None,
     }
+}
+
+async fn last_deployment_id(
+    db: &sea_orm::DatabaseConnection,
+    engine: Engine,
+    id: &str,
+) -> Result<Option<String>, ApiError> {
+    use oxploy_infra::db::entities::deployment;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+
+    let latest = deployment::Entity::find()
+        .filter(
+            deployment::Column::LogPath.like(format!("%/deployments/{}-{id}/%.log", engine.slug())),
+        )
+        .order_by_desc(deployment::Column::LogPath)
+        .one(db)
+        .await?;
+    Ok(latest.map(|row| row.deployment_id))
 }
 
 /// The answer of `GET /{engine}` and `GET /{engine}/search`.
@@ -695,7 +717,9 @@ pub async fn get_database<S: EngineStore>(
 ) -> Result<Json<DatabaseResponse>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
     let item = load::<S>(&state.db, &id).await?;
-    Ok(Json(response(S::ENGINE, item)))
+    let mut database = response(S::ENGINE, item);
+    database.last_deployment_id = last_deployment_id(&state.db, S::ENGINE, &database.id).await?;
+    Ok(Json(database))
 }
 
 /// `DELETE /{engine}/{id}`: remove the container, then the row.
@@ -723,13 +747,13 @@ pub async fn delete<S: EngineStore>(
     // A missing row is a 404, as every delete of a row is.
     let item = load::<S>(&state.db, &id).await?;
     crate::routers::remove_engine_container(
-        &state.db,
+        &state,
         S::ENGINE,
         item.server_id.as_deref(),
         &item.app_name,
         &state.config.data_dir,
     )
-    .await;
+    .await?;
     S::delete(&state.db, &id).await?;
     if let Err(e) = oxploy_jobs::db_import::cancel_waiting_for(&state.db, &id).await {
         tracing::warn!(
@@ -762,9 +786,10 @@ pub(crate) async fn enqueue_deploy(
     )
     .await?;
     let log_path = format!(
-        "{}/deployments/{slug}-{}/log",
+        "{}/deployments/{slug}-{}/{}.log",
         state.config.data_dir.trim_end_matches('/'),
-        item.id
+        item.id,
+        ulid::Ulid::new()
     );
     let tx = state.db.begin().await?;
     let deployment = oxploy_infra::db::services::core::create_deployment(
@@ -943,10 +968,16 @@ async fn start_database(
     item: &DatabaseRecord,
 ) -> Result<(), ApiError> {
     ctx.docker().start_container_by_name(&item.app_name).await?;
-    if let Some(listener) = tls_listener(engine, item)
-        && let Err(e) = ctx.docker().start_container_by_name(&listener).await
-    {
-        tracing::debug!(container = %listener, error = %e, "the TLS listener of the database was not started");
+    oxploy_jobs::db_restart::keep_running(ctx.docker(), &item.app_name).await;
+    if let Some(listener) = tls_listener(engine, item) {
+        match ctx.docker().start_container_by_name(&listener).await {
+            Ok(()) => {
+                oxploy_jobs::db_restart::keep_running(ctx.docker(), &listener).await;
+            }
+            Err(e) => {
+                tracing::debug!(container = %listener, error = %e, "the TLS listener of the database was not started");
+            }
+        }
     }
     Ok(())
 }
@@ -1152,10 +1183,11 @@ pub async fn save_connection<S: EngineStore>(
             return Err(ApiError::BadRequest(format!("port {port} is already in use")));
         }
     }
+    let published = load::<S>(&state.db, &id).await?.external_port;
     S::edit(&state.db, &id, |row| row.set_external_port(body.external_port))
         .await?
         .ok_or_else(|| missing::<S>(&id))?;
-    if body.external_port.is_some() {
+    if body.external_port.is_some() || published.is_some() {
         let _ = enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await?;
     }
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
@@ -1999,8 +2031,27 @@ pub async fn change_password<S: EngineStore>(
     Json(body): Json<ChangePasswordRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
-    let engine = S::ENGINE;
     let existing = load::<S>(&state.db, &id).await?;
+    unaffected_by_disconnect(apply_password::<S>(state, id, existing, body)).await
+}
+
+/// Run `work` to its end even when the client that asked for it goes away: a handler's future
+/// is dropped with its connection, and work half done must not be left there.
+async fn unaffected_by_disconnect<T: Send + 'static>(
+    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(tracing::Instrument::in_current_span(work))
+        .await
+        .map_err(|e| ApiError::Internal(format!("the work of the request did not finish: {e}")))?
+}
+
+async fn apply_password<S: EngineStore>(
+    state: AppState,
+    id: String,
+    existing: DatabaseRecord,
+    body: ChangePasswordRequest,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let engine = S::ENGINE;
     let container = existing.app_name.clone();
     let decrypt = |secret: &str| {
         crypto::decrypt_value(state.encryption_key.as_deref(), secret)
@@ -2108,10 +2159,14 @@ pub async fn rebuild<S: EngineStore>(
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
     let item = load::<S>(&state.db, &id).await?;
-    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
-    let _ = ctx.docker().stop_container(&item.app_name, Some(5)).await;
-    let _ = ctx.docker().remove_container(&item.app_name, true).await;
-    deploy::<S>(auth, State(state), Path(id)).await
+    let actor = crate::routers::actor_of(&auth);
+    unaffected_by_disconnect(async move {
+        let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+        let _ = ctx.docker().stop_container(&item.app_name, Some(5)).await;
+        crate::routers::remove_container_if_present(ctx.docker(), &item.app_name).await?;
+        enqueue_for::<S>(&state, &id, actor).await
+    })
+    .await
 }
 
 /// `POST /{engine}/{id}/reload`: stop the container and start it again.
@@ -2807,6 +2862,24 @@ pub async fn describe_engines(_auth: AuthUser) -> Result<Json<Vec<EngineDescript
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn work_goes_on_after_the_request_is_dropped() {
+        let (started, has_started) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (finished, has_finished) = tokio::sync::oneshot::channel();
+        let request = tokio::spawn(unaffected_by_disconnect(async move {
+            let _ = started.send(());
+            let _ = released.await;
+            let _ = finished.send(());
+            Ok(())
+        }));
+        has_started.await.expect("the work started");
+        request.abort();
+        assert!(request.await.is_err_and(|e| e.is_cancelled()));
+        let _ = release.send(());
+        has_finished.await.expect("the work finished");
+    }
 
     // ---------- J-19: change_password ALTER SQL (user resolution + escaping) ----------
 

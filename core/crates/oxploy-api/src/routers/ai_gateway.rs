@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::ai_gateway as svc;
+use oxploy_infra::outbound;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::instrument;
@@ -159,6 +160,8 @@ pub async fn create_provider(
     auth.require_permission(Action::Create, ResourceType::Settings)?;
     body.validate()?;
     let project = ensure_project(&state, &project_id).await?;
+    outbound::check_url(&body.api_base_url)
+        .map_err(|why| ApiError::BadRequest(format!("api_base_url: {why}")))?;
     let encrypted = encrypt_secret(&state, &body.api_key)?;
     let model = svc::create_provider(
         &state.db,
@@ -354,7 +357,11 @@ async fn proxy_openai_compatible(
         provider.api_base_url.trim_end_matches('/'),
         endpoint.trim_start_matches('/')
     );
-    let client = reqwest::Client::new();
+    outbound::check_url(&url).map_err(|why| {
+        ApiError::BadRequest(format!("the provider's api_base_url is refused: {why}"))
+    })?;
+    let client = outbound::guarded_client(reqwest::Client::builder(), 5)
+        .map_err(|e| ApiError::Internal(format!("provider client: {e}")))?;
     let resp = client
         .post(&url)
         .bearer_auth(&provider_key)

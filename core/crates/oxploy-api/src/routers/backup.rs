@@ -2617,7 +2617,8 @@ pub async fn list_backup_executions(
         .order_by_desc(oxploy_infra::db::entities::backup_execution::Column::JobId)
         .paginate(&state.db, params.limit());
     let total = runs.num_items().await?;
-    let rows = runs.fetch_page(params.page.saturating_sub(1) as u64).await?;
+    let page = params.page.clamp(1, crate::pagination::MAX_PAGE);
+    let rows = runs.fetch_page((page - 1) as u64).await?;
     let items = rows.into_iter().map(BackupExecutionResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, usize::try_from(total).unwrap_or(usize::MAX))))
 }
