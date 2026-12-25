@@ -117,10 +117,8 @@ async fn estate(db: &DatabaseConnection, name: &str, n: i32) -> Estate {
     let token = format!("{name}-token");
     add_user(db, &user_id, &format!("{name}@tenants.test"), "user").await;
     add_session(db, &user_id, &token).await;
-    let org = core::create_organization(db, format!("{tag}-org"), user_id.clone())
-        .await
-        .unwrap()
-        .id;
+    let org =
+        core::create_organization(db, format!("{tag}-org"), user_id.clone()).await.unwrap().id;
     let project =
         core::create_project(db, format!("{tag}-project"), org.clone()).await.unwrap().project_id;
     let environment = core::create_environment(db, format!("{tag}-env"), project.clone())
@@ -210,23 +208,15 @@ async fn estate(db: &DatabaseConnection, name: &str, n: i32) -> Estate {
     .await
     .unwrap()
     .mariadb_id;
-    let mongo = infra::create_mongo(
-        db,
-        dbname("mongo"),
-        dbname("mongo"),
-        user(),
-        secret(),
-        image(),
-        env(),
-    )
-    .await
-    .unwrap()
-    .mongo_id;
-    let redis =
-        infra::create_redis(db, dbname("redis"), dbname("redis"), secret(), image(), env())
+    let mongo =
+        infra::create_mongo(db, dbname("mongo"), dbname("mongo"), user(), secret(), image(), env())
             .await
             .unwrap()
-            .redis_id;
+            .mongo_id;
+    let redis = infra::create_redis(db, dbname("redis"), dbname("redis"), secret(), image(), env())
+        .await
+        .unwrap()
+        .redis_id;
     let libsql = infra::create_libsql(
         db,
         dbname("libsql"),
@@ -378,29 +368,18 @@ async fn estate(db: &DatabaseConnection, name: &str, n: i32) -> Estate {
     .await
     .unwrap()
     .port_id;
-    let redirect = infra::create_redirect(
-        db,
-        format!("^/{tag}"),
-        "/".to_owned(),
-        false,
-        application.clone(),
-    )
-    .await
-    .unwrap()
-    .redirect_id;
-    let security = infra::create_security(
-        db,
-        format!("{tag}-user"),
-        secret(),
-        application.clone(),
-    )
-    .await
-    .unwrap()
-    .security_id;
-    let row =
-        infra::create_domain(db, format!("{tag}.example.test"), false, CertificateType::None)
+    let redirect =
+        infra::create_redirect(db, format!("^/{tag}"), "/".to_owned(), false, application.clone())
             .await
-            .unwrap();
+            .unwrap()
+            .redirect_id;
+    let security = infra::create_security(db, format!("{tag}-user"), secret(), application.clone())
+        .await
+        .unwrap()
+        .security_id;
+    let row = infra::create_domain(db, format!("{tag}.example.test"), false, CertificateType::None)
+        .await
+        .unwrap();
     let domain_id = row.domain_id.clone();
     let mut row: domain::ActiveModel = row.into_active_model();
     row.application_id = Set(Some(application.clone()));
@@ -431,10 +410,8 @@ async fn estate(db: &DatabaseConnection, name: &str, n: i32) -> Estate {
     .await
     .unwrap()
     .patch_id;
-    let tag_id = infra::create_tag(db, format!("{tag}-label"), None, org.clone())
-        .await
-        .unwrap()
-        .tag_id;
+    let tag_id =
+        infra::create_tag(db, format!("{tag}-label"), None, org.clone()).await.unwrap().tag_id;
     let deployment = core::create_deployment(
         db,
         format!("{tag}-deployment"),
@@ -445,11 +422,10 @@ async fn estate(db: &DatabaseConnection, name: &str, n: i32) -> Estate {
     .await
     .unwrap()
     .deployment_id;
-    let rollback =
-        infra::create_rollback(db, deployment.clone(), Some(1), Some(image()), None)
-            .await
-            .unwrap()
-            .rollback_id;
+    let rollback = infra::create_rollback(db, deployment.clone(), Some(1), Some(image()), None)
+        .await
+        .unwrap()
+        .rollback_id;
     let transfer = ulid::Ulid::new().to_string();
     let at = sea_orm::prelude::TimeDateTimeWithTimeZone::UNIX_EPOCH;
     resource_transfer::ActiveModel {
