@@ -1029,6 +1029,21 @@ mod tests {
     // ---- CLI argument parsing: valid inputs --------------------------------
 
     #[test]
+    fn parses_disable_enforced_sso() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "disable-enforced-sso",
+            "--database-url",
+            "postgres://u@h/db",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Commands::DisableEnforcedSso { database_url } if database_url == "postgres://u@h/db"
+        ));
+    }
+
+    #[test]
     fn parse_serve_with_defaults() {
         let cli = Cli::try_parse_from(["oxploy", "serve"]);
         match cli.expect("should parse") {
