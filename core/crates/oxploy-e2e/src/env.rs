@@ -1328,7 +1328,7 @@ impl Env {
         let id = crate::docker::container_id(self.dd()?, name)
             .await?
             .ok_or_else(|| Failure::new(format!("no container named {name}")))?;
-        crate::docker::kill_container(self.host()?, &id).await?;
+        crate::docker::kill_container(self.dd()?, &id).await?;
         Ok(())
     }
 
