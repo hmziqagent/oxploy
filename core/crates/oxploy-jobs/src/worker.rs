@@ -384,7 +384,7 @@ impl QueueDispatcher {
                     }
                     ImportSource::Upload { .. } => None,
                 };
-                Ok(output(db_import::run_database_import(db, s3.as_ref(), payload).await?)?)
+                Ok(output(db_import::run_database_import(db, s3.as_ref(), payload, cancel).await?)?)
             }
         }
     }
