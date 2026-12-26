@@ -1612,28 +1612,35 @@ async fn finish(
         } else {
             ended
         };
-        match transition(
-            db,
-            job_id,
-            current.status,
-            to,
-            Holder::Worker(worker_id),
-            error.as_deref(),
-        )
-        .await
-        {
-            Ok(row) => {
-                if let Some(output) =
-                    output.filter(|output| row.status == JobStatus::Done && !output.is_null())
-                {
-                    record_result(db, &row, output).await?;
-                }
-                return Ok(row);
-            }
+        let holder = Holder::Worker(worker_id);
+        let kept = output.as_ref().filter(|output| to == JobStatus::Done && !output.is_null());
+        let moved = match kept {
+            Some(output) => end_with_result(db, job_id, current.status, holder, output).await,
+            None => transition(db, job_id, current.status, to, holder, error.as_deref()).await,
+        };
+        match moved {
             Err(QueueError::Conflict { .. }) if retries_left > 0 => retries_left -= 1,
             outcome => return outcome,
         }
     }
+}
+
+async fn end_with_result(
+    db: &DatabaseConnection,
+    job_id: &str,
+    from: JobStatus,
+    holder: Holder<'_>,
+    output: &JobOutput,
+) -> Result<job::Model, QueueError> {
+    let tx = db.begin().await?;
+    let row = transition(&tx, job_id, from, JobStatus::Done, holder, None).await?;
+    if let Err(e) = record_result(&tx, &row, output).await {
+        tx.rollback().await?;
+        transition(db, job_id, from, JobStatus::Done, holder, None).await?;
+        return Err(e);
+    }
+    tx.commit().await?;
+    Ok(row)
 }
 
 /// Keep what the handler produced on a job that ended `done`. The move that
@@ -1642,10 +1649,10 @@ async fn finish(
 ///
 /// A backup keeps on its `backup_execution` row the size and the key of the
 /// file it uploaded, which its result names (P08.S01).
-async fn record_result(
-    db: &DatabaseConnection,
+async fn record_result<C: ConnectionTrait>(
+    db: &C,
     row: &job::Model,
-    output: JobOutput,
+    output: &JobOutput,
 ) -> Result<(), QueueError> {
     job::Entity::update_many()
         .col_expr(job::Column::Result, Expr::value(output.clone()))
@@ -2832,6 +2839,65 @@ mod tests {
         let last = stored(&db, &job.id).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(stored(&db, &job.id).await, last, "the heartbeat wrote after it stopped");
+    }
+
+    #[derive(Debug)]
+    struct Answers(Value);
+
+    impl JobHandler for Answers {
+        async fn run(&self, _db: &DatabaseConnection, _job: &job::Model) -> JobResult<JobOutput> {
+            tokio::task::yield_now().await;
+            Ok(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_a_job_is_never_seen_done_without_its_result() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        db.execute_unprepared(
+            r#"CREATE FUNCTION slow_result() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN
+                 IF NEW."result" IS NOT NULL THEN PERFORM pg_sleep(1); END IF;
+                 RETURN NEW;
+               END $$;
+               CREATE TRIGGER slow_result BEFORE UPDATE ON "job"
+               FOR EACH ROW EXECUTE FUNCTION slow_result();"#,
+        )
+        .await
+        .unwrap();
+        let job = enqueue_one(&db).await;
+        let worker = Worker::new(db.clone(), WORKER_A);
+        let answers = Answers(json!({"image": "app:1"}));
+
+        let (ran, seen) = tokio::join!(worker.run_next(&answers), async {
+            loop {
+                let row = stored(&db, &job.id).await;
+                if row.status == JobStatus::Done {
+                    break row;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+
+        ran.unwrap().expect("due");
+        assert_eq!(seen.result, Some(json!({"image": "app:1"})));
+    }
+
+    #[tokio::test]
+    async fn queue_a_result_that_cannot_be_stored_still_ends_the_job() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        let worker = Worker::new(db.clone(), WORKER_A);
+
+        let _ = worker.run_next(&Answers(json!({"text": "\u{0}"}))).await;
+
+        assert_eq!(stored(&db, &job.id).await.status, JobStatus::Done);
     }
 
     #[derive(Debug)]

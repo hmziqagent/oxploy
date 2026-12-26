@@ -739,10 +739,10 @@ async fn cli_registry_login(
             let _ = stdin.write_all(ra.password.as_bytes()).await;
         }
 
-        let output = process
-            .wait_with_output()
-            .await
-            .map_err(|e| JobError::BuildFailed(format!("failed to run docker login: {e}")))?;
+        let output = process.wait_with_output().await.map_err(|e| match e {
+            JobError::Cancelled => e,
+            e => JobError::BuildFailed(format!("failed to run docker login: {e}")),
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2370,5 +2370,39 @@ mod login_tests {
         ctx.registry_auth = Some(registry("bad.example"));
         let own = cli_registry_login(&docker, &ctx, &images, &cancel).await;
         assert!(matches!(own, Err(JobError::BuildFailed(_))), "{own:?}");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_during_the_registry_login_is_a_cancel_and_no_failed_build() {
+        let name = "build::login_tests::a_cancel_during_the_registry_login_is_a_cancel_and_no_failed_build";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let docker = dir.path().join("docker");
+            std::fs::write(&docker, "#!/bin/sh\nexec sleep 30\n").unwrap();
+            std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(CHILD, "1")
+                .env("DOCKER_CONFIG", dir.path())
+                .env("PATH", format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap()))
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let docker = DockerClient::connect_without_daemon().unwrap();
+        let cancel = CancelScope::new();
+        let mut ctx = base_ctx();
+        ctx.deployment_id = format!("login-cancel-{}", std::process::id());
+        ctx.registry_auth = Some(registry("own.example"));
+
+        let (outcome, ()) = tokio::join!(cli_registry_login(&docker, &ctx, &[], &cancel), async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            cancel.stop();
+        });
+
+        assert!(matches!(outcome, Err(JobError::Cancelled)), "{outcome:?}");
+        let _ = std::fs::remove_dir_all(crate::deploy::registry_dir_for(&ctx.deployment_id));
     }
 }
