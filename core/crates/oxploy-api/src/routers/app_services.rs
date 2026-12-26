@@ -796,7 +796,8 @@ async fn tracked_html(
     body: &SendEmailBody,
     token: &str,
 ) -> Result<String, ApiError> {
-    let linked = match public_url(state).await? {
+    let public = public_url(state).await?;
+    let linked = match &public {
         Some(public) => oxploy_domain::email_links::rewrite_links(&body.html, |target| {
             holds_link(&body.html, &body.text, target).then(|| {
                 let query: String =
@@ -806,7 +807,8 @@ async fn tracked_html(
         }),
         None => body.html.clone(),
     };
-    let base = format!("{}{TRACK}", state.config.admin_url().trim_end_matches('/'));
+    let panel = public.unwrap_or_else(|| state.config.admin_url().trim_end_matches('/').to_owned());
+    let base = format!("{panel}{TRACK}");
     Ok(format!(r#"{linked}<img src="{base}/open/{token}" width="1" height="1" alt="" />"#))
 }
 

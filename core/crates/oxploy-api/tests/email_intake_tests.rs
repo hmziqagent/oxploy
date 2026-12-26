@@ -382,7 +382,7 @@ async fn tracked_messages_open_and_click_through_the_tracking_routes() {
     let html = sent_html(&fx.fake.sent.lock().unwrap()[1]);
     let base = "https://panel.example.com/api/v1";
     let click = address_after(&html, &format!("<a href=\"{base}")).replace("&amp;", "&");
-    let open = address_after(&html, "<img src=\"http://localhost:3000/api/v1");
+    let open = address_after(&html, &format!("<img src=\"{base}"));
     assert!(click.starts_with("/app-services/v1/track/click/"), "{html}");
 
     let (status, headers) = follow(&fx, &click).await;
@@ -565,6 +565,8 @@ async fn a_link_that_is_not_ascii_redirects_percent_encoded() {
     fx.send("a@example.net", "<a href=\"https://de.wikipedia.org/wiki/K\u{f6}ln\">go</a>").await;
     let html = sent_html(&fx.fake.sent.lock().unwrap()[0]);
     let click = address_after(&html, "<a href=\"http://panel.example.com/api/v1").to_owned();
+    let pixel = r#"<img src="http://panel.example.com/api/v1/app-services/v1/track/open/"#;
+    assert!(html.contains(pixel), "{html}");
 
     let (status, headers) = follow(&fx, &click).await;
     assert_eq!(status, StatusCode::FOUND, "{click}");
