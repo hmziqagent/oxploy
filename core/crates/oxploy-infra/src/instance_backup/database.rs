@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 
+use bollard::models::{ContainerSummary, ContainerSummaryStateEnum};
 use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -11,6 +12,8 @@ use crate::private_fs;
 use crate::update::{DatabaseUrl, database_container, parse_database_url};
 
 const CLIENTS: &str = "/usr/lib/postgresql";
+
+const POSTGRES_PORT: u16 = 5432;
 
 fn client_for(root: &Path, server: u32) -> Option<PathBuf> {
     std::fs::read_dir(root)
@@ -81,13 +84,58 @@ fn derived_name(base: &str, suffix: &str) -> String {
     format!("{}{suffix}", &base[..end])
 }
 
-async fn own_container_database(parsed: &DatabaseUrl) -> Result<(DockerClient, String), String> {
-    let docker = DockerClient::connect_defaults().map_err(|e| e.to_string())?;
+async fn own_container_database(
+    docker: &DockerClient,
+    parsed: &DatabaseUrl,
+) -> Result<String, String> {
     let own = std::env::var("HOSTNAME").map_err(|_| "HOSTNAME is not set".to_owned())?;
     let panel = docker.inspect_container(&own).await.map_err(|e| e.to_string())?;
     let container =
-        database_container(&docker, &panel, &parsed.host).await.map_err(|e| e.to_string())?;
-    let id = container.id.ok_or_else(|| "the daemon named no container".to_owned())?;
+        database_container(docker, &panel, &parsed.host).await.map_err(|e| e.to_string())?;
+    container.id.ok_or_else(|| "the daemon named no container".to_owned())
+}
+
+fn is_this_machine(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
+}
+
+fn daemon_is_of_this_machine() -> bool {
+    std::env::var("DOCKER_HOST").map_or(true, |host| host.is_empty() || host.starts_with("unix://"))
+}
+
+fn publishes_postgres_on(container: &ContainerSummary, port: u16) -> bool {
+    container.state == Some(ContainerSummaryStateEnum::RUNNING)
+        && container.ports.iter().flatten().any(|published| {
+            published.private_port == POSTGRES_PORT && published.public_port == Some(port)
+        })
+}
+
+async fn published_database(docker: &DockerClient, port: u16) -> Result<String, String> {
+    let containers = docker.list_containers().await.map_err(|e| e.to_string())?;
+    let mut ids = containers
+        .into_iter()
+        .filter(|container| publishes_postgres_on(container, port))
+        .filter_map(|container| container.id);
+    match (ids.next(), ids.next()) {
+        (Some(id), None) => Ok(id),
+        (None, _) => Err(format!("no running container publishes PostgreSQL on port {port}")),
+        (Some(_), Some(_)) => {
+            Err(format!("more than one running container publishes PostgreSQL on port {port}"))
+        }
+    }
+}
+
+async fn containerized_database(parsed: &DatabaseUrl) -> Result<(DockerClient, String), String> {
+    let docker = DockerClient::connect_defaults().map_err(|e| e.to_string())?;
+    let id = match own_container_database(&docker, parsed).await {
+        Ok(id) => id,
+        Err(reason) if is_this_machine(&parsed.host) && daemon_is_of_this_machine() => {
+            published_database(&docker, parsed.port)
+                .await
+                .map_err(|published| format!("{reason}; {published}"))?
+        }
+        Err(reason) => return Err(reason),
+    };
     Ok((docker, id))
 }
 
@@ -99,7 +147,7 @@ impl PanelDatabase {
         let bin_dir = bin_dir.or_else(|| std::env::var_os("OXPLOY_PG_BIN_DIR").map(PathBuf::from));
         let (tool, searched) = match bin_dir {
             Some(dir) => (Tool::Local(Some(dir)), None),
-            None => match own_container_database(&parsed).await {
+            None => match containerized_database(&parsed).await {
                 Ok((docker, id)) => (Tool::Container { docker, id }, None),
                 Err(reason) => (Tool::Local(None), Some(reason)),
             },
@@ -215,6 +263,11 @@ impl PanelDatabase {
             }
         };
         file.flush().await?;
+        if matches!(self.tool, Tool::Container { .. }) && matches!(code, 126 | 127) {
+            return Err(InstanceBackupError::NoDumpTool(
+                "the container of the database has no pg_dump".to_owned(),
+            ));
+        }
         if matches!(self.tool, Tool::Local(_))
             && code != 0
             && stderr.contains("server version mismatch")
@@ -387,6 +440,58 @@ mod tests {
             Some("postgres://u:p%40@h:5432/postgres?sslmode=disable")
         );
         assert_eq!(derived_name(&"a".repeat(70), "_x").len(), 63);
+    }
+
+    fn publishing(private_port: u16, public_port: Option<u16>) -> ContainerSummary {
+        ContainerSummary {
+            state: Some(ContainerSummaryStateEnum::RUNNING),
+            ports: Some(vec![bollard::models::PortSummary {
+                private_port,
+                public_port,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_a_running_postgres_on_the_port_of_the_url_is_the_database() {
+        assert!(publishes_postgres_on(&publishing(5432, Some(15432)), 15432));
+        assert!(!publishes_postgres_on(&publishing(5432, Some(15433)), 15432));
+        assert!(!publishes_postgres_on(&publishing(6432, Some(15432)), 15432));
+        assert!(!publishes_postgres_on(&publishing(5432, None), 5432));
+        let exited = ContainerSummary {
+            state: Some(ContainerSummaryStateEnum::EXITED),
+            ..publishing(5432, Some(15432))
+        };
+        assert!(!publishes_postgres_on(&exited, 15432));
+        assert!(is_this_machine("127.0.0.1") && !is_this_machine("db.example.com"));
+    }
+
+    #[tokio::test]
+    async fn a_database_published_by_a_container_is_dumped_with_the_tools_of_that_container() {
+        if oxploy_test_support::skip_without_docker().await {
+            return;
+        }
+        let postgres = oxploy_test_support::containers::PostgresContainer::start().await.unwrap();
+        let url = postgres.connection_string().to_owned();
+        let parsed = parse_database_url(&url).unwrap();
+        let docker = DockerClient::connect_defaults().unwrap();
+        let database = if daemon_is_of_this_machine() {
+            PanelDatabase::detect(&url, None).await.unwrap()
+        } else {
+            let id = published_database(&docker, parsed.port).await.unwrap();
+            let tool = Tool::Container { docker: docker.clone(), id };
+            PanelDatabase { url, parsed, tool, searched: None }
+        };
+        assert!(matches!(database.tool, Tool::Container { .. }), "{:?}", database.searched);
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("database.dump");
+
+        database.dump(&out).await.unwrap();
+
+        assert!(starts_like_a_dump(&out).unwrap());
+        assert!(published_database(&docker, 1).await.is_err());
     }
 
     #[test]

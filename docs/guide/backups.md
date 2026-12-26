@@ -58,7 +58,8 @@ encryption key* turned on (`include_encryption_key` on the backup, off for a new
 password manager. With the option on, whoever can read the archive can read
 every secret.
 
-The dump is taken with the `pg_dump` of the database's own container. For a
+The dump is taken with the `pg_dump` of the database's own container. A panel that
+runs as a service on the host finds that container by the port it publishes. For a
 database that is not a container on this host, the panel image brings the
 PostgreSQL 16, 17 and 18 clients and uses the oldest that covers the server.
 `OXPLOY_PG_BIN_DIR` names another directory with `pg_dump` and `pg_restore`.
