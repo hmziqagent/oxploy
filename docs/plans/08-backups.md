@@ -40,11 +40,12 @@
 | BAK-028 | A container stopped for a volume backup is started again after its worker dies | C | ✅ | Implemented in the commit of P08.S08 on 2026-12-05: a run of a volume backup with `turn_off` keeps a row in `volume_backup_hold` (`core/crates/oxploy-infra/src/db/migrations/m20261205_000009_create_volume_backup_hold.rs`), keyed by its job and naming its server, each container it stopped and each Swarm service it scaled to zero with the replicas it had; the row is written before each stop and emptied as each is started again, so that it always names what is still stopped (`VolumeHold` in `core/crates/oxploy-jobs/src/backup.rs`), and `let_go_of_unheld_volumes` (`core/crates/oxploy-jobs/src/recovery.rs`), at boot and in every sweep, locks the row of the run and, when no worker holds it, starts again what the row names on that server, keeping only what could not be started for the next sweep. Verified in the final pass: `just e2e volume_backup_schedule` in CI run 49388284407 (2026-12-14): PASS, 20 checks, a worker killed mid-copy leaving its container running again. | — |
 | BAK-029 | A restore without a named file finds none, or not the newest | O | ✅ | Implemented in the commit of P08.S10 on 2026-12-05: `newest_backup_file` (`core/crates/oxploy-jobs/src/backup.rs`) is the one function every route reads when a request names no file, and it lists every page of the folder the job writes into (`backup_file_folder`), so `POST /backups/{id}/restore/webserver` and `restore/compose` look under `backups/{app}/web-server/` and `backups/{app}/compose/` and no longer under `backups/{app}/webserver/`, as do `restore`, `restore-with-logs`, the engine restores, `restore-plan`, `download-url` and the restore of a volume backup. Only the files the job writes are candidates, so the encryption key a web-server backup stores beside its archive is never picked. Verified in the final pass: `just e2e backup_restore_newest` in CI run 49388284407 (2026-12-14): PASS, 28 checks, a web-server and a compose backup restoring without a named file, the newest of a folder of over a thousand files the one picked. | — |
 | BAK-031 | Rotation counts a web-server backup's exported key as a backup | O | ✅ | Implemented in the commit of P08.S12 on 2026-12-05: `rotate_under` (`core/crates/oxploy-jobs/src/backup.rs`) lists every page of the folder (`list_every_object_with_sizes`) and counts only the files with the extension the job writes there, and `rotation_plan` in that file says what goes, a dump and the key exported beside it (`encryption_key_key`, which the run now reads as well) being one backup, so `keep_latest_count` dumps stay with their keys and a key is deleted only once its dump is gone. A key left without its dump is deleted as well, which removes what the rotation left behind before. Verified in the final pass: `just e2e backup_rotation` in CI run 49388284407 (2026-12-14): PASS, 24 checks, three runs of a web-server backup with its encryption key leaving the keep count of dumps and no key without its dump. | — |
-| BAK-032 | Run history for volume backups | C | ❌ | Each run writes a deployment row (`core/crates/oxploy-infra/src/db/services/core.rs:1081`), but no route lists the runs of a volume backup (`core/crates/oxploy-api/src/routers/volume_backups.rs`) | P08.S15 |
-| BAK-033 | Backup routes check scope, and a restore only reads the files of its own backup | O | ❌ | Loaded by id with no organization check (`core/crates/oxploy-api/src/routers/backup.rs:646`); a requested restore key is used unchecked (`core/crates/oxploy-api/src/routers/backup.rs:890`) | P08.S14 |
-| BAK-034 | A restore checks the archive before it destroys data | O | ❌ | The volume is removed before the archive has been read (`core/crates/oxploy-jobs/src/restore.rs:1134`); the web-server restore extracts straight over the data directory (`core/crates/oxploy-jobs/src/restore.rs:1368`) | P08.S14 |
-| BAK-035 | Two backup schedules never share a folder | O | ❌ | The folder is named by the service and the prefix (`core/crates/oxploy-jobs/src/backup.rs:1076`), so rotation of one can delete the files of another | P08.S14 |
-| BAK-036 | A queued scheduled backup does not run after its schedule is disabled | O | ❌ | `enabled` is read when the cron fires and not by the job (`core/crates/oxploy-jobs/src/backup.rs`) | P08.S14 |
+| BAK-032 | Run history for volume backups | C | 🟡 | Implemented in `46ec25d33`, not yet verified on a clean install. Tests: `the_runs_of_a_volume_backup_are_listed`. | P08.S15 |
+| BAK-033 | Backup routes check scope, and a restore only reads the files of its own backup | O | 🟡 | Implemented in `28de3af2f`, not yet verified on a clean install. Tests: `a_restore_reads_no_key_outside_the_backup`, `another_tenants_ids_are_not_found_on_any_route`. | P08.S14 |
+| BAK-034 | A restore checks the archive before it destroys data | O | 🟡 | Implemented in `46ec25d33`, not yet verified on a clean install. Tests: `a_dump_that_cannot_be_read_back_changes_nothing`, `files_are_replaced_kept_and_can_be_put_back`. Volume swaps are tested with fake volumes. | P08.S14 |
+| BAK-035 | Two backup schedules never share a folder | O | 🟡 | Implemented in `c2d5037bd`, not yet verified on a clean install. Tests: `core/crates/oxploy-api/tests/backup_schedules_tests.rs`; that legacy flat files belong to the oldest schedule has no test. | P08.S14 |
+| BAK-036 | A queued scheduled backup does not run after its schedule is disabled | O | 🟡 | Implemented in `46ec25d33`, not yet verified on a clean install. Tests: `a_queued_run_of_a_disabled_schedule_is_skipped_and_a_manual_one_is_not`. | P08.S14 |
+| BAK-037 | Free space is checked before a dump is staged | O | ❌ | A dump is written to disk before it is uploaded or read back, and no free-space check comes first. A volume restore needs about three times the size of the volume | P08.S16 |
 
 ## Steps
 
@@ -174,6 +175,7 @@
 - **Acceptance:** A truncated archive leaves the volume intact, and each other case has a test.
 - **Verify:** `cargo test -p oxploy-jobs restore`, `cargo test -p oxploy-jobs backup` and `cargo test -p oxploy-api backup`
 - **Size:** M
+- **Implemented:** 2026-12-25 (`28de3af2f`, `46ec25d33`, `c2d5037bd`). Verification is deferred to the final pass (D-21).
 
 ### P08.S15 — Volume backup run history
 - **Features:** BAK-032
@@ -182,3 +184,12 @@
 - **Acceptance:** Two runs, one failed, appear in order with their status.
 - **Verify:** `cargo test -p oxploy-api volume_backup`
 - **Size:** M
+- **Implemented:** 2026-12-25 (`46ec25d33`). Verification is deferred to the final pass (D-21).
+
+### P08.S16 — Free space before a dump is staged
+- **Features:** BAK-037
+- **Depends on:** —
+- **Do:** Compare the free space of the target disk with the expected size before a dump or an archive is staged, and refuse with both numbers when it does not fit.
+- **Acceptance:** A backup and a restore on a disk that is too small fail before they write, and name the space they need.
+- **Verify:** `cargo test -p oxploy-jobs free_space`
+- **Size:** S

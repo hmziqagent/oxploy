@@ -52,13 +52,13 @@
 | OBS-040 | An emptied list of trusted proxies, sent again, reaches the proxy | O | ✅ | `just e2e traffic_trusted_proxies` PASS, 40 checks on CI run 49486786151 (2026-12-15): on the remote server, an emptied trusted list saved while its sshd is stopped answers the still-takes warning and lists none; the same PUT sent again after sshd returns reaches the proxy with no warning and its configuration names no trusted proxies; a third identical PUT reaches it for nothing (`proxy_restarted` null, no warning). | — |
 | OBS-041 | The warning of a failed start after an emptied list says which proxies Traefik takes `X-Forwarded-For` from until it starts again | O | ✅ | `cargo test -p oxploy-api traffic_emptied_list_failed_start_says_who_is_taken_until_then` PASS on CI run 49617386096 (2026-12-15): after `10.55.0.1` was named with the daemon answering, an emptied list against a restart answered 500 answers `proxy_restarted` false and `no proxy is trusted now, but Traefik could not be started again, so it keeps taking X-Forwarded-For from those named before until it starts again`, with no trusted IPs left in `traefik.yml`; a list that is not empty against the same failure answers that Traefik takes them from it when it next starts. | — |
 | OBS-042 | No warning of a failed start is left where the start after the trusted proxies succeeds | O | ✅ | `cargo test -p oxploy-api traffic_a_failed_start_then_a_successful_one_warns_nothing` and `traffic_both_failed_starts_warn_of_both` PASS on CI run 49617386096 (2026-12-15): the stand-in daemon answering 500 then 204 to the two starts of one PUT answers `proxy_restarted` true with no warning, the successful start having read the access log change too; answering 500 twice leaves both warnings standing. | — |
-| OBS-043 | Read logs by time range | C | ❌ | No `until`; compose logs take no time filter at all (`core/crates/oxploy-api/src/routers/compose.rs`) | P12.S27 |
-| OBS-044 | Show why a metrics agent cannot report | D | ❌ | The server page shows the last push but no send error (`admin/src/lib/components/shared/ServerAgent.svelte`) | P12.S29 |
-| OBS-045 | Logs come only from the resource asked for | O | ❌ | The container is chosen by name substring (`core/crates/oxploy-api/src/routers/application.rs:6512`, `core/crates/oxploy-api/src/routers/compose.rs:3878`) | P12.S27 |
-| OBS-046 | A long log tail keeps the newest lines | O | ❌ | Only the first 1000 chunks are kept (`core/crates/oxploy-api/src/routers/application.rs:6539`). Not reproduced | P12.S27 |
-| OBS-047 | oxploy-agent answers --version without starting | O | ❌ | `main` reads no arguments (`core/crates/oxploy-agent/src/main.rs:59`) | P12.S29 |
-| OBS-048 | Agent metrics are correct inside an LXC guest | O | ❌ | Unconfirmed: memory and uptime are read inside the agent container, which may show the physical host. Needs an LXC test | P12.S29 |
-| OBS-049 | Overview lists respect the organization and member limits | O | ❌ | `services`, `domains` and `backups` need only settings read and filter by no member access (`core/crates/oxploy-api/src/routers/overview.rs:372`) | P12.S28 |
+| OBS-043 | Read logs by time range | C | 🟡 | Implemented in `e5e3f5564`, not yet verified on a clean install. Tests: `compose_logs_come_from_the_labelled_container_and_take_a_range`, `until_counts_the_tail_back_from_it`, `a_time_is_rfc3339_unix_or_a_duration_ago`. | P12.S27 |
+| OBS-044 | Show why a metrics agent cannot report | D | 🟡 | Implemented in `55c43e99a`, not yet verified on a clean install. Tests: `the_last_send_error_stays_until_a_batch_is_taken`. The server page was not opened in a browser. | P12.S29 |
+| OBS-045 | Logs come only from the resource asked for | O | 🟡 | Implemented in `e5e3f5564`, not yet verified on a clean install. Tests: `application_logs_come_from_the_labelled_container`, `compose_logs_come_from_the_labelled_container_and_take_a_range`. | P12.S27 |
+| OBS-046 | A long log tail keeps the newest lines | O | 🟡 | Implemented in `e5e3f5564`, not yet verified on a clean install. Tests: `a_long_tail_keeps_the_newest_lines`. | P12.S27 |
+| OBS-047 | oxploy-agent answers --version without starting | O | 🟡 | Implemented in `e06f1adef`, not yet verified on a clean install. Test: `core/crates/oxploy-agent/tests/arguments.rs`. | P12.S29 |
+| OBS-048 | Agent metrics are correct inside an LXC guest | O | 🟡 | Implemented in `b29d63628`, not yet verified on a clean install. Unit tests on sample files in `core/crates/oxploy-agent/src/guest.rs`; no real LXC guest was used, and installed agents need a reinstall. | P12.S29 |
+| OBS-049 | Overview lists respect the organization and member limits | O | 🟡 | Implemented in `734010370`, not yet verified on a clean install. Tests: `lists_show_only_the_callers_organization`, `a_scoped_member_lists_only_their_environment`. | P12.S28 |
 
 ## Steps
 
@@ -291,6 +291,7 @@
 - **Acceptance:** A similarly named resource is never returned, and a range returns only its lines.
 - **Verify:** `cargo test -p oxploy-api logs`
 - **Size:** M
+- **Implemented:** 2026-12-25 (`e5e3f5564`). Verification is deferred to the final pass (D-21).
 
 ### P12.S28 — Scope the overview
 - **Features:** OBS-049
@@ -299,6 +300,7 @@
 - **Acceptance:** A scoped member sees only their own services, domains and backups.
 - **Verify:** `cargo test -p oxploy-api overview`
 - **Size:** S
+- **Implemented:** 2026-12-25 (`734010370`). Verification is deferred to the final pass (D-21).
 
 ### P12.S29 — Agent diagnostics
 - **Features:** OBS-044, OBS-047, OBS-048
@@ -307,3 +309,4 @@
 - **Acceptance:** A failing agent shows its error, `--version` exits 0, and the LXC result is recorded.
 - **Verify:** `cargo test -p oxploy-agent` and a run on an LXC host
 - **Size:** S
+- **Implemented:** 2026-12-25 (`55c43e99a`, `e06f1adef`, `b29d63628`). Verification is deferred to the final pass (D-21).

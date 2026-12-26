@@ -82,10 +82,10 @@
 | DCK-021 | Build cache listing of a remote server | O | ✅ | Verified 2026-12-15 (P11.S16): `build_cache_remote` passes on dispatch run 49512657423 (25 checks) — a seed image is built on node B itself, and `GET /docker/build-cache?server_id=<node B>` then answers records the same listing did not have before the build, none of which the panel host's own listing holds. | — |
 | DCK-022 | Registry credentials on a Swarm service updated through the API | O | ✅ | Verified 2026-12-15 (P11.S17): `swarm_service_update_auth` passes on dispatch run 49527510147 (39 checks) — on a two-node Swarm (manager B, worker C paused while the service starts, C lacking the private image), the registry credentials attached to node B are stored on the service by a secret rotation, node C is reactivated and node B drained through `POST /cluster/nodes`, and the service's task then runs on node C, which pulled the private image it never held. | — |
 | DCK-023 | One-shot helper containers report their exit code instead of a wait error | O | ✅ | Verified 2026-12-15 (P11.S18): found by `volume_file_browser_round_trips_into_a_mounted_container` on CI run 49445084362, where a symlink escape answered 502 (Docker container wait error, empty message) instead of 400. Bollard turns every positive wait_container exit code into DockerContainerWaitError, so the volume helper exits 3, 4 and 5 could never reach their 404, 422 and 400 mapping; wait_container_exit_code (`core/crates/oxploy-infra/src/docker/client.rs`) now returns the code carried by that error. Proven on CI run 49464970919: the volume test 400, 422 and 404 exits against a real daemon. | — |
-| DCK-024 | Container details and file browsing respect scope, capabilities and secret masking | O | ❌ | Plain Docker read is enough for one inspect route (`core/crates/oxploy-api/src/routers/docker.rs:586`) and for the container and volume explorers (`core/crates/oxploy-api/src/routers/docker.rs:962`), and members have it (`core/crates/oxploy-domain/src/permissions.rs:489`) | P11.S19 |
-| DCK-025 | Images pinned by digest are cleaned up | O | ❌ | Images without tags are skipped (`core/crates/oxploy-jobs/src/cleanup.rs:693`) | P11.S20 |
-| SRV-031 | The data directory, env files and database dumps are private to the service user | O | ❌ | Created with default modes: `install.sh:434`, `core/crates/oxploy-jobs/src/deploy.rs:1881`, `core/crates/oxploy-infra/src/update.rs:916`. Effective permissions not checked on a live host | P11.S20 |
-| SRV-032 | Package updates install new dependencies and recover from an interrupted run | O | ❌ | `apt-get upgrade` without `--with-new-pkgs` (`core/crates/oxploy-infra/src/server/patching.rs:390`) and no `dpkg --configure -a` | P11.S20 |
+| DCK-024 | Container details and file browsing respect scope, capabilities and secret masking | O | 🟡 | Implemented in `e7eab9ec8`, not yet verified on a clean install. Tests: `host_wide_docker_and_automation_need_the_instance_operator`. | P11.S19 |
+| DCK-025 | Images pinned by digest are cleaned up | O | 🟡 | Implemented in `cf3e131f6`, not yet verified on a clean install. Tests: `a_digest_pinned_image_follows_the_retention_rules`, `a_tagged_image_is_not_dangling`. | P11.S20 |
+| SRV-031 | The data directory, env files and database dumps are private to the service user | O | 🟡 | Implemented in `845afbc1f`, not yet verified on a clean install. Tests: `what_is_made_is_for_its_owner_alone`, `the_data_directory_is_for_its_owner_alone`. Modes on a live host were not checked. | P11.S20 |
+| SRV-032 | Package updates install new dependencies and recover from an interrupted run | O | 🟡 | Implemented in `81efbd2e1`, not yet verified on a clean install. Tests: `apt_recovers_dpkg_and_waits_for_the_lock_for_a_bounded_time`. Tested with stub scripts, not a real apt. | P11.S20 |
 
 ## Steps
 
@@ -261,6 +261,7 @@
 - **Acceptance:** A member and a read token see no unmasked environment and no files outside their scope.
 - **Verify:** `cargo test -p oxploy-api docker`
 - **Size:** M
+- **Implemented:** 2026-12-25 (`e7eab9ec8`, `b448d126b`). Verification is deferred to the final pass (D-21).
 
 ### P11.S20 — Host file modes, updates and image cleanup
 - **Features:** DCK-025, SRV-031, SRV-032
@@ -269,3 +270,4 @@
 - **Acceptance:** New files have the stated modes and the generated scripts and cleanup decision are covered by tests.
 - **Verify:** `cargo test -p oxploy-infra patching` and `cargo test -p oxploy-jobs cleanup`
 - **Size:** M
+- **Implemented:** 2026-12-25 (`cf3e131f6`, `845afbc1f`, `81efbd2e1`). Verification is deferred to the final pass (D-21).
