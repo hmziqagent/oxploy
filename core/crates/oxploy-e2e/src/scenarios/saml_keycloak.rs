@@ -338,6 +338,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let api = env.api()?;
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(180))
             .build()
             .map_err(|e| fail(e.to_string()))?;
         let mut kc_jar = Jar::default();

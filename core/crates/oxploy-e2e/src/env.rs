@@ -1988,7 +1988,12 @@ impl Env {
         // is the failure message, which is how the 2026-12-14 CI run failed
         // opaquely when Keycloak never came up.
         for _ in 0..150 {
-            if let Ok(reply) = self.http.get(format!("{base}/realms/master")).send().await
+            if let Ok(reply) = self
+                .http
+                .get(format!("{base}/realms/master"))
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await
                 && reply.status().is_success()
             {
                 return Ok(base);
