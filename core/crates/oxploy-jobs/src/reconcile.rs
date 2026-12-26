@@ -686,7 +686,11 @@ async fn reconcile_resource(
     if status.is_some() || tracking_changed {
         let tx = db.begin().await?;
         if let Some(status) = status {
-            write_status(&tx, resource.kind, &resource.id, status).await?;
+            let unchanged_since_read =
+                write_status(&tx, resource.kind, &resource.id, resource.status, status).await?;
+            if !unchanged_since_read {
+                return Ok(false);
+            }
         }
         save_tracking(&tx, previous.as_ref(), resource.kind, &resource.id, &tracking).await?;
         tx.commit().await?;
@@ -854,54 +858,57 @@ async fn write_status(
     tx: &sea_orm::DatabaseTransaction,
     kind: ResourceKind,
     id: &str,
+    read: ApplicationStatus,
     status: ApplicationStatus,
-) -> JobResult<()> {
+) -> JobResult<bool> {
     // `.set` binds the enum as its Postgres type; a bare `Expr::value` binds
     // text and Postgres refuses it in an enum column (the E2E log showed
     // `column "application_status" is of type application_status but
     // expression is of type text`).
     macro_rules! set {
-        ($entity:ident, $pk:ident, $field:ident) => {
+        ($entity:ident, $pk:ident, $field:ident, $column:ident) => {
             $entity::Entity::update_many()
                 .set($entity::ActiveModel { $field: Set(status), ..Default::default() })
                 .filter($entity::Column::$pk.eq(id))
+                .filter($entity::Column::$column.eq(read))
                 .exec(tx)
                 .await?
+                .rows_affected
         };
     }
-    match kind {
+    let written = match kind {
         ResourceKind::Application => {
-            set!(application, ApplicationId, application_status);
+            set!(application, ApplicationId, application_status, ApplicationStatus)
         }
         ResourceKind::Compose => {
-            set!(compose, ComposeId, compose_status);
+            set!(compose, ComposeId, compose_status, ComposeStatus)
         }
         ResourceKind::Postgres => {
-            set!(postgres, PostgresId, application_status);
+            set!(postgres, PostgresId, application_status, ApplicationStatus)
         }
         ResourceKind::Mysql => {
-            set!(mysql, MysqlId, application_status);
+            set!(mysql, MysqlId, application_status, ApplicationStatus)
         }
         ResourceKind::Mariadb => {
-            set!(mariadb, MariadbId, application_status);
+            set!(mariadb, MariadbId, application_status, ApplicationStatus)
         }
         ResourceKind::Mongo => {
-            set!(mongo, MongoId, application_status);
+            set!(mongo, MongoId, application_status, ApplicationStatus)
         }
         ResourceKind::Redis => {
-            set!(redis, RedisId, application_status);
+            set!(redis, RedisId, application_status, ApplicationStatus)
         }
         ResourceKind::Libsql => {
-            set!(libsql, LibsqlId, application_status);
+            set!(libsql, LibsqlId, application_status, ApplicationStatus)
         }
         ResourceKind::EngineDatabase(_) => {
-            set!(engine_database, EngineDatabaseId, application_status);
+            set!(engine_database, EngineDatabaseId, application_status, ApplicationStatus)
         }
         ResourceKind::PreviewDeployment => {
-            set!(preview_deployment, PreviewDeploymentId, preview_status);
+            set!(preview_deployment, PreviewDeploymentId, preview_status, PreviewStatus)
         }
-    }
-    Ok(())
+    };
+    Ok(written > 0)
 }
 
 /// Look at one resource on the server `ctx` reaches.
@@ -1231,6 +1238,8 @@ async fn notify_limit_reached(
 
 #[cfg(test)]
 mod tests {
+    use sea_orm::ConnectionTrait as _;
+
     use super::*;
 
     fn seen_service(running: usize, desired: usize, settled_failed: bool) -> SeenService {
@@ -1256,5 +1265,41 @@ mod tests {
         assert_eq!(replacing.status(), LiveStatus::Restarting);
         let running = Seen { containers: Vec::new(), services: vec![seen_service(1, 1, false)] };
         assert_eq!(running.status(), LiveStatus::Running);
+    }
+
+    #[tokio::test]
+    async fn a_poll_leaves_the_status_a_deploy_wrote_after_the_poll_read_it() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db().await;
+        db.execute_unprepared(
+            "BEGIN; SET LOCAL session_replication_role = replica; \
+             INSERT INTO postgres (\"postgresId\", name, app_name, database_name, database_user, \
+             database_password, docker_image, \"environmentId\", application_status, created_at) \
+             VALUES ('pg', 'pg', 'pg', 'app', 'app', 'x', 'postgres:16', 'env', 'running', ''); \
+             COMMIT",
+        )
+        .await
+        .unwrap();
+        let stored = || async {
+            postgres::Entity::find_by_id("pg").one(&db).await.unwrap().unwrap().application_status
+        };
+        let write = |read, status| {
+            let db = &db;
+            async move {
+                let tx = db.begin().await.unwrap();
+                let written =
+                    write_status(&tx, ResourceKind::Postgres, "pg", read, status).await.unwrap();
+                tx.commit().await.unwrap();
+                written
+            }
+        };
+
+        assert!(!write(ApplicationStatus::Done, ApplicationStatus::Exited).await);
+        assert_eq!(stored().await, ApplicationStatus::Running);
+
+        assert!(write(ApplicationStatus::Running, ApplicationStatus::Done).await);
+        assert_eq!(stored().await, ApplicationStatus::Done);
     }
 }
