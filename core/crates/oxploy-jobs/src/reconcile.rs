@@ -1268,9 +1268,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_poll_leaves_the_status_a_deploy_wrote_after_the_poll_read_it() {
+    async fn a_poll_leaves_the_status_a_deploy_wrote_after_the_poll_read_it() -> JobResult<()> {
         if oxploy_test_support::skip_without_database().await {
-            return;
+            return Ok(());
         }
         let db = oxploy_test_support::db::create_test_db().await;
         db.execute_unprepared(
@@ -1280,26 +1280,23 @@ mod tests {
              VALUES ('pg', 'pg', 'pg', 'app', 'app', 'x', 'postgres:16', 'env', 'running', ''); \
              COMMIT",
         )
-        .await
-        .unwrap();
-        let stored = || async {
-            postgres::Entity::find_by_id("pg").one(&db).await.unwrap().unwrap().application_status
-        };
-        let write = |read, status| {
-            let db = &db;
-            async move {
-                let tx = db.begin().await.unwrap();
-                let written =
-                    write_status(&tx, ResourceKind::Postgres, "pg", read, status).await.unwrap();
-                tx.commit().await.unwrap();
-                written
-            }
+        .await?;
+        let poll = async |read, status| -> JobResult<(bool, Option<ApplicationStatus>)> {
+            let tx = db.begin().await?;
+            let written = write_status(&tx, ResourceKind::Postgres, "pg", read, status).await?;
+            tx.commit().await?;
+            let row = postgres::Entity::find_by_id("pg").one(&db).await?;
+            Ok((written, row.map(|row| row.application_status)))
         };
 
-        assert!(!write(ApplicationStatus::Done, ApplicationStatus::Exited).await);
-        assert_eq!(stored().await, ApplicationStatus::Running);
-
-        assert!(write(ApplicationStatus::Running, ApplicationStatus::Done).await);
-        assert_eq!(stored().await, ApplicationStatus::Done);
+        assert_eq!(
+            poll(ApplicationStatus::Done, ApplicationStatus::Exited).await?,
+            (false, Some(ApplicationStatus::Running))
+        );
+        assert_eq!(
+            poll(ApplicationStatus::Running, ApplicationStatus::Done).await?,
+            (true, Some(ApplicationStatus::Done))
+        );
+        Ok(())
     }
 }
