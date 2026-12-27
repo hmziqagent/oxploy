@@ -19,17 +19,16 @@ Written on 2026-12-26 against `14e7896e0`.
 End-to-end scenarios ran on the test VM. It emulates its processor and has 2.4 GB of memory, so the runner waited longer than usual. The builds differ: no single commit has run them all.
 
 - **Passed in the last round (37):** `forward_auth`, `transactional_email`, `queue_concurrency`, `proxy_switch_routes`, `backup_rotation`, `webserver_restore_logs`, `saml_keycloak`, `proxy_ops`, `proxy_watchdog`, `image_auto_update`, `server_health_jobs`, `federation`, `two_node_db`, `two_node_streams`, `postgres_pitr`, `backup_options`, `backup_safety_net`, `volume_backup_schedule`, `app_zip_upload`, `app_container_options`, `compose_options`, `compose_adopt`, `domain_basic`, `domain_options`, `panel_routes`, `general_webhooks`, `automation_schedules`, `log_drains`, `db_import`, `db_major_upgrade`, `preview_teardown_race`, `preview_status_own`, `preview_fork_blocked`, `preview_git_source_branch`, `app_git_railpack`, `registry_cleanup`, `task_history`.
+- **Passed on a GitHub runner, 2026-12-27 (4):** `db_lifecycle` 191 checks, `backup_engines` 63, `smoke` 51, `edge_rules` 34.
 - **Passed in earlier rounds (40):** `doctor`, `app_image_deploy`, `app_git_dockerfile`, `compose_raw_with_domain`, `access_gate`, `rbac_denied`, `backup_restore_postgres`, `volume_backup_restore`, `preview_lifecycle`, `smoke`, `app_redeploy_zero_downtime`, `app_rollback`, `app_stop_start_delete`, `compose_workflow`, `compose_policy`, `compose_service_ops`, `compose_cascade_magic`, `template_bundled_deploy`, `db_config`, `db_tls`, `password_health`, `restore_plan`, `preview_public_no_mounts`, `terminal_controls`, `terminal_sessions`, `terminal_execute_bounds`, `step_up`, `setup_token`, `cli_login`, `ai_gateway`, `ai_workflow`, `sentry_ingest`, `uptime_status_page`, `notification_on_deploy`, `crash_recovery`, `deploy_cancel`, `two_node_smoke`, `two_node_app_deploy`, `proxy_switch_traffic`, `traefik_discovery`.
 
 ## Not proven
 
-- **`db_lifecycle`, `backup_engines` and `smoke`:** no full pass on the latest build. On the test VM a MariaDB server did not start in the time its image allows, and the connection was lost during `smoke`. They have to be run on normal hardware.
-- **`edge_rules`:** all 33 behaviour checks passed. The latency check failed on the emulated processor of the test VM, with a p99 of 2,163 ms against 500 ms. Run it on normal hardware.
-- **`app_git_nixpacks`:** the test VM has no `nixpacks` program, so nothing was proven.
+- **`app_git_nixpacks`:** not proven. It needs the `nixpacks` program, which the Docker image of the panel has and the test VM and the CI runner do not.
 - **`db_engines_extra`:** 56 checks passed for Valkey, PostGIS, TimescaleDB and RustFS. Cassandra did not fit in the memory of the test VM, so the run was stopped there.
 - **`db_new_engines_everywhere`:** 40 passed and 2 failed, on the clone of a live ClickHouse (DBS-059).
 - **`cargo test --workspace`:** not repeated since the last fixes.
-- **Browser suite (`admin/e2e`):** its first run on the pull request passed 72 of 75. The three others held old counts and an old field name, and are updated. Several new forms are checked by types only; their rows say so.
+- **Browser suite (`admin/e2e`):** passes on the pull request. Several new forms have no browser test and are checked by types only; their rows say so.
 - **Idle memory:** 186.7 MiB in CI against a budget of 175.7 MiB. The branch before this batch measured 173.4 MiB. About 8 MiB of the growth is data and 4 MiB is the larger program.
 - **Docker image of the panel:** not built.
 - **Real outside services:** Azure DevOps, SES, AI providers and GitHub pull requests were tested against fakes. LXC guests, a server with its own certificate authority and an `apt` lock on a live server were not tried.

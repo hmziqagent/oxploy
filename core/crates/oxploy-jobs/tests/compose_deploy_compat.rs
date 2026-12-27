@@ -11,6 +11,7 @@ use oxploy_infra::db::entities::enums::SourceTypeCompose;
 use oxploy_infra::db::services::core;
 use oxploy_jobs::cancel::CancelScope;
 use oxploy_jobs::job::ComposeDeployJob;
+use oxploy_test_support::containers::shared_database_url;
 use oxploy_test_support::db::create_test_db_core;
 use oxploy_test_support::skip_without_database;
 use sea_orm::{ActiveModelTrait, Set};
@@ -113,6 +114,7 @@ async fn a_redeploy_leaves_image_routes_and_one_off_services_alone() {
             .env(CHILD, dir.path())
             .env("FAKE_DOCKER_LOG", dir.path().join("calls"))
             .env("DOCKER_HOST", format!("tcp://{}", daemon.address()))
+            .env("OXPLOY_TEST_DATABASE_URL", shared_database_url().await)
             .env("PATH", format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap()))
             .status()
             .await
