@@ -190,6 +190,8 @@ pub(crate) async fn write_log_text(path: &Path, text: &str) {
     }
     if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await {
         let _ = file.write_all(text.as_bytes()).await;
+        // why: a tokio file ends a write on another thread, and only a flush waits for it.
+        let _ = file.flush().await;
     }
 }
 
